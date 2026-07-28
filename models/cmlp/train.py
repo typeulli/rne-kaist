@@ -1,10 +1,7 @@
 """The control for mlp: the same network with the laser power taken away.
 
-Ported from ``typeulli-model-training/models/cmlp``. Its ``model.py``, ``loss.py``,
-``dataset.py`` and ``agent.py`` came across untouched: the physics in them is calibrated
-in SI, and a unit slip inside a residual trains happily and is wrong. Only the harness
-around them changed -- the split is a held-out power, the checkpoint is chosen on more
-than RMSE, and the run writes into an archive entry rather than a global ``runs/``.
+The control is fitted only to the 175 W field. There is no held-out validation split:
+the final optimisation step is checkpointed and plotted against that same 175 W field.
 """
 
 from __future__ import annotations
@@ -14,7 +11,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from share import harness
+from share import harness, temporal
 
 from .agent import CMLPAgent
 from .dataset import CMLPDataset
@@ -23,16 +20,17 @@ from .model import ControlMLP
 
 NAME = "cmlp"
 AMBIENT = 298.0
+TRAINING_POWER = 175.0
 
 
 def add_args(ap) -> None:
     ap.add_argument("--batch-size", type=int, default=8192)
-    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64, 64],
+    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64],
                     help="hidden layer widths")
 
 
 def main(argv: list[str] | None = None) -> None:
-    s = harness.prepare(NAME, __doc__, add_args, argv)
+    s = harness.prepare(NAME, __doc__, add_args, argv, train_power=TRAINING_POWER)
     a = s.args
 
     sampler = CMLPDataset(s.train, s.generator)
@@ -43,13 +41,27 @@ def main(argv: list[str] | None = None) -> None:
         input_scale=input_scale,
         temperature_offset=AMBIENT,
         temperature_scale=s.rise,
+        time_silu_beta=temporal.silu_beta(a),
     )
     model = s.to(ControlMLP(**architecture))
     criterion = ScaledMSELoss(scale=s.rise)
+    time_weight_end = temporal.weight_end(a)
+    max_time = float(s.corpus.domain.upper[3])
 
     def step():
         inputs, target = sampler.batch(a.batch_size)
-        loss = criterion(model(inputs), target)
+        predicted = model(inputs)
+        loss = (
+            criterion(predicted, target)
+            if time_weight_end is None
+            else temporal.mean_squared(
+                predicted - target,
+                s.rise,
+                time=inputs[:, 0:1],
+                max_time=max_time,
+                end_ratio=time_weight_end,
+            )
+        )
         return loss, {"data": loss.detach()}
 
     harness.go(NAME, s, model, architecture, CMLPAgent, step)

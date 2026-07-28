@@ -16,8 +16,7 @@ for. This one is not, so a sampled power would ask the boundary condition to
 demand a different heat flux at the same point from one step to the next while the
 network has no way to tell the two apart -- noise, not physics. Instead the flux is
 pinned to a single :attr:`physics_power`, so the residuals describe one definite
-problem. The data term still spans all seven powers, and that tension is the
-subject of the docstring of :mod:`models.cpimlp.train`.
+problem. The labelled data and physics terms are both fixed at 175 W.
 
 :func:`normalisation` returns a ``[4]`` mean and scale rather than PiMLP's ``[5]``
 -- the same one :meth:`models.cmlp.dataset.CMLPDataset.normalisation` derives.
@@ -68,8 +67,7 @@ class CPiMLPDataset:
     ) -> None:
         self.labelled = labelled
         self.generator = generator
-        # A validation split's own bounding box is slightly smaller than the
-        # corpus's, so the caller can pin the domain to the full one.
+        # The caller pins the domain to the full simulation box.
         self.domain = domain if domain is not None else labelled.domain
         self.physics_power = float(physics_power)
         # Matches the model's own `gaussian_exponent_scale` buffer, so the top
@@ -86,10 +84,8 @@ class CPiMLPDataset:
     def data(self, count: int) -> PointSet:
         """Labelled ``coords -> T`` rows drawn from the simulation.
 
-        The rows are drawn exactly as PiMLP draws them, from every power in the
-        split; only the ``P`` column of each row is dropped on the way out. So the
-        same ``coords`` arrives carrying seven different temperatures over the
-        course of training, and the data term can do no better than their mean.
+        The labelled dataset is the 175 W simulation only; the ``P`` column is
+        dropped because it is constant.
         """
         coords, _power, temperature = self.labelled.sample(count, self.generator)
         return PointSet(coords=coords, temperature=temperature)

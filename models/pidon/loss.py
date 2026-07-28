@@ -16,6 +16,8 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor, nn
 
+from share.temporal import linear_weights
+
 from .model import FieldDerivatives, PiDoN
 
 STEFAN_BOLTZMANN = 5.670374419e-8  # W m^-2 K^-4
@@ -152,8 +154,11 @@ class PointSet:
     q_laser: Tensor | None = None
 
 
-def _mean_squared(residual: Tensor, scale: float = 1.0) -> Tensor:
-    return (residual / scale).pow(2).mean()
+def _mean_squared(
+    residual: Tensor, scale: float = 1.0, weights: Tensor | None = None
+) -> Tensor:
+    squared = (residual / scale).pow(2)
+    return squared.mean() if weights is None else (squared * weights).mean()
 
 
 def _with_grad(coords: Tensor) -> Tensor:
@@ -183,27 +188,35 @@ def surface_heat_flux(temperature: Tensor, properties: ThermalProperties) -> Ten
     return convection + radiation
 
 
-def data_loss(predicted: Tensor, measured: Tensor, scale: float = 1.0) -> Tensor:
+def data_loss(
+    predicted: Tensor, measured: Tensor, scale: float = 1.0, weights: Tensor | None = None
+) -> Tensor:
     """``L_D = T_hat - T`` against labelled temperature samples."""
-    return _mean_squared(predicted - measured, scale)
+    return _mean_squared(predicted - measured, scale, weights)
 
 
 def pde_loss(
-    derivatives: FieldDerivatives, properties: ThermalProperties, scale: float = 1.0
+    derivatives: FieldDerivatives,
+    properties: ThermalProperties,
+    scale: float = 1.0,
+    weights: Tensor | None = None,
 ) -> Tensor:
     """``L_cond = rho*c_p*dT/dt - k*(d2T/dx2 + d2T/dy2 + d2T/dz2)``."""
     residual = (
         properties.density * properties.specific_heat * derivatives.T_t
         - properties.conductivity * derivatives.laplacian
     )
-    return _mean_squared(residual, scale)
+    return _mean_squared(residual, scale, weights)
 
 
 def bottom_bc_loss(
-    predicted: Tensor, properties: ThermalProperties, scale: float = 1.0
+    predicted: Tensor,
+    properties: ThermalProperties,
+    scale: float = 1.0,
+    weights: Tensor | None = None,
 ) -> Tensor:
     """``L_bottom = T_hat - T_amb``: the base plate is held at ambient temperature."""
-    return _mean_squared(predicted - properties.ambient_temperature, scale)
+    return _mean_squared(predicted - properties.ambient_temperature, scale, weights)
 
 
 def top_bc_loss(
@@ -212,13 +225,14 @@ def top_bc_loss(
     q_laser: Tensor,
     properties: ThermalProperties,
     scale: float = 1.0,
+    weights: Tensor | None = None,
 ) -> Tensor:
     """``L_top = k*dT/dn - [q_laser - h(T_hat - T_amb) - sigma*eps*(T_hat^4 - T_amb^4)]``."""
     flux = surface_heat_flux(derivatives.T, properties)
     residual = (
         properties.conductivity * normal_derivative(derivatives, normal) - q_laser + flux
     )
-    return _mean_squared(residual, scale)
+    return _mean_squared(residual, scale, weights)
 
 
 def surrounding_bc_loss(
@@ -226,18 +240,22 @@ def surrounding_bc_loss(
     normal: Tensor,
     properties: ThermalProperties,
     scale: float = 1.0,
+    weights: Tensor | None = None,
 ) -> Tensor:
     """``L_surr = k*dT/dn - [-h(T_hat - T_amb) - sigma*eps*(T_hat^4 - T_amb^4)]``."""
     flux = surface_heat_flux(derivatives.T, properties)
     residual = properties.conductivity * normal_derivative(derivatives, normal) + flux
-    return _mean_squared(residual, scale)
+    return _mean_squared(residual, scale, weights)
 
 
 def initial_condition_loss(
-    predicted: Tensor, properties: ThermalProperties, scale: float = 1.0
+    predicted: Tensor,
+    properties: ThermalProperties,
+    scale: float = 1.0,
+    weights: Tensor | None = None,
 ) -> Tensor:
     """``L_IC = T_hat - T_amb`` at ``t = 0``."""
-    return _mean_squared(predicted - properties.ambient_temperature, scale)
+    return _mean_squared(predicted - properties.ambient_temperature, scale, weights)
 
 
 class PINNLoss(nn.Module):
@@ -254,11 +272,22 @@ class PINNLoss(nn.Module):
         properties: ThermalProperties,
         weights: LossWeights | None = None,
         scales: ResidualScales | None = None,
+        time_weight_end: float | None = None,
+        max_time: float | None = None,
     ) -> None:
         super().__init__()
         self.properties = properties
         self.weights = weights or LossWeights()
         self.scales = scales or ResidualScales()
+        self.time_weight_end = time_weight_end
+        self.max_time = max_time
+        if time_weight_end is not None and (max_time is None or max_time <= 0.0):
+            raise ValueError("positive max_time is required with temporal weighting")
+
+    def _time_weights(self, points: PointSet) -> Tensor | None:
+        if self.time_weight_end is None:
+            return None
+        return linear_weights(points.coords[:, 3:4], self.max_time, self.time_weight_end)
 
     def forward(
         self,
@@ -294,17 +323,23 @@ class PINNLoss(nn.Module):
             if data.temperature is None:
                 raise ValueError("data point set requires `temperature` targets")
             predicted = model(data.laser_power, data.coords)
-            components["data"] = data_loss(predicted, data.temperature, scales.temperature)
+            components["data"] = data_loss(
+                predicted, data.temperature, scales.temperature, self._time_weights(data)
+            )
 
         if collocation is not None:
             derivatives = model.derivatives(
                 collocation.laser_power, _with_grad(collocation.coords)
             )
-            components["pde"] = pde_loss(derivatives, properties, scales.pde)
+            components["pde"] = pde_loss(
+                derivatives, properties, scales.pde, self._time_weights(collocation)
+            )
 
         if bottom is not None:
             predicted = model(bottom.laser_power, bottom.coords)
-            components["bottom"] = bottom_bc_loss(predicted, properties, scales.temperature)
+            components["bottom"] = bottom_bc_loss(
+                predicted, properties, scales.temperature, self._time_weights(bottom)
+            )
 
         if top is not None:
             if top.normal is None or top.q_laser is None:
@@ -313,7 +348,12 @@ class PINNLoss(nn.Module):
                 top.laser_power, _with_grad(top.coords), second_order=False
             )
             components["top"] = top_bc_loss(
-                derivatives, top.normal, top.q_laser, properties, scales.flux
+                derivatives,
+                top.normal,
+                top.q_laser,
+                properties,
+                scales.flux,
+                self._time_weights(top),
             )
 
         if surrounding is not None:
@@ -323,13 +363,17 @@ class PINNLoss(nn.Module):
                 surrounding.laser_power, _with_grad(surrounding.coords), second_order=False
             )
             components["surrounding"] = surrounding_bc_loss(
-                derivatives, surrounding.normal, properties, scales.flux
+                derivatives,
+                surrounding.normal,
+                properties,
+                scales.flux,
+                self._time_weights(surrounding),
             )
 
         if initial is not None:
             predicted = model(initial.laser_power, initial.coords)
             components["ic"] = initial_condition_loss(
-                predicted, properties, scales.temperature
+                predicted, properties, scales.temperature, self._time_weights(initial)
             )
 
         components["bc"] = (

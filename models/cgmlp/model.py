@@ -10,13 +10,9 @@ exactly what :mod:`models.cmlp` is to :mod:`models.mlp`:
 on the beam, and ``p`` is a single learnable scalar -- the floor the gate relaxes
 to away from the beam.
 
-The gate needs no power to be built: it is made from the beam's *position*, and
-the beam travels the same path at 100 W as at 250 W. So the whole of the
-Gaussian prior survives the loss of ``P`` intact, and what this model is missing
-is only the amplitude -- how hot that beam makes the metal. That makes the pair
-``cgmlp`` / ``cmlp`` the same experiment as ``gmlp`` / ``mlp``, run on models
-that cannot see the power, and the four together separate what the gate is worth
-from what the power is worth.
+The gate needs no power to be built: it is made from the beam's *position*.
+Training is restricted to 175 W, so the power-free input still describes one
+unambiguous field.
 
 The head ``Linear`` carries no bias of its own -- it would be gated along with
 everything else -- and ``b`` is a separate parameter added *after* the gate,
@@ -29,6 +25,8 @@ from typing import Iterable, Sequence
 
 import torch
 from torch import Tensor, nn
+
+from share.temporal import varied_silu_time
 
 from .laser import beam_gaussian
 
@@ -72,7 +70,7 @@ class ControlGatedMLP(nn.Module):
 
     def __init__(
         self,
-        hidden_layers: Sequence[int] = (256, 256, 256, 256),
+        hidden_layers: Sequence[int] = (64, 64, 64),
         activation: type[nn.Module] = nn.SiLU,
         dropout: float = 0.0,
         use_bias: bool = True,
@@ -82,6 +80,7 @@ class ControlGatedMLP(nn.Module):
         temperature_scale: float = 1.0,
         gaussian_exponent_scale: float = 1.0,
         gate_offset: float = 0.5,
+        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         """``gaussian_exponent_scale`` is the ``k`` of the Gaussian gate applied in
         :meth:`forward`: ``k > 1`` tightens the envelope around the beam, ``k < 1``
@@ -109,6 +108,7 @@ class ControlGatedMLP(nn.Module):
         # rest of the output, and the gate-independent offset is `self.bias`.
         layers.append(nn.Linear(current, 1, bias=False))
         self.network = nn.Sequential(*layers)
+        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
         self.bias = nn.Parameter(torch.zeros(1)) if use_bias else None
         # The `p` of `G = g + p`: the floor the gate relaxes to away from the beam.
         self.gate_offset = nn.Parameter(torch.tensor(float(gate_offset)))
@@ -130,6 +130,7 @@ class ControlGatedMLP(nn.Module):
             )
 
         normalised = (inputs - self.input_mean) / self.input_scale
+        normalised = varied_silu_time(normalised, 0, self.time_silu_beta)
         # The gaussian is built from the physical columns, so it stays in metres and
         # seconds while the dense stack sees O(1) values.
         gate = (

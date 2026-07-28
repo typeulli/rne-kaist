@@ -8,12 +8,8 @@ and is otherwise the same network: the same dense stack, the same ``SiLU``, the
 same normalisation buffers, the same supervised objective. The laser power is
 the only thing removed.
 
-It is the control for ``mlp``. The corpus holds seven powers, and the same
-``(t, z, y, x)`` carries a different temperature in each of them, so a network
-that cannot see ``P`` cannot resolve which one it is being asked about; the best
-it can do is the power-averaged field. Whatever ``mlp`` achieves over this is
-what the process parameter, as an input, is worth -- and the gap is the yardstick
-the ``c``-prefixed models exist to provide.
+It is the single-power control for ``mlp``. Training is restricted to the 175 W
+field, so removing ``P`` does not make the input ambiguous.
 
 The input order is ``(t, z, y, x)``: the axes from slowest to fastest varying,
 which is the order the field is laid out in as ``[nt, nz, ny, nx]``, and exactly
@@ -31,6 +27,8 @@ from typing import Iterable, Sequence
 
 import torch
 from torch import Tensor, nn
+
+from share.temporal import varied_silu_time
 
 INPUT_DIM = 4  # (t, z, y, x)
 INPUT_NAMES = ("t", "z", "y", "x")
@@ -66,13 +64,14 @@ class ControlMLP(nn.Module):
 
     def __init__(
         self,
-        hidden_layers: Sequence[int] = (256, 256, 256, 256),
+        hidden_layers: Sequence[int] = (64, 64, 64),
         activation: type[nn.Module] = nn.SiLU,
         dropout: float = 0.0,
         input_mean: Sequence[float] | None = None,
         input_scale: Sequence[float] | None = None,
         temperature_offset: float = 0.0,
         temperature_scale: float = 1.0,
+        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         super().__init__()
         if temperature_scale == 0.0:
@@ -88,6 +87,7 @@ class ControlMLP(nn.Module):
             current = width
         layers.append(nn.Linear(current, 1))
         self.network = nn.Sequential(*layers)
+        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
 
         self.register_buffer("input_mean", _normalisation_buffer(input_mean, INPUT_DIM, 0.0))
         self.register_buffer("input_scale", _normalisation_buffer(input_scale, INPUT_DIM, 1.0))
@@ -103,4 +103,5 @@ class ControlMLP(nn.Module):
             )
 
         normalised = (inputs - self.input_mean) / self.input_scale
+        normalised = varied_silu_time(normalised, 0, self.time_silu_beta)
         return self.temperature_offset + self.temperature_scale * self.network(normalised)

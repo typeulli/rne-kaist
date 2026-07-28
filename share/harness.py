@@ -9,10 +9,10 @@ nothing else.
 comes back as a total plus a dict of components (pde, top, bottom, ic, …) because it is
 the sum of residuals evaluated in different places.
 
-That is the whole difference. Everything else -- reading the corpus, holding out a power,
-building the network from the data's own statistics, the optimiser, the schedule, the
-validation cadence, the checkpoint, the archive entry, the figures -- was copied nine
-times upstream and lives here once instead.
+That is the whole difference. Everything else -- reading the corpus, choosing a held-out
+or single-power split, building the network from the data's own statistics, the optimiser,
+the schedule, reporting, the checkpoint, the archive entry, and the figures -- was copied
+nine times upstream and lives here once instead.
 
 A model contributes three things and no more: ``build(domain, rise, max_power, args)``
 returning ``(network, architecture)``, an ``add_args(parser)``, and the classes its
@@ -31,7 +31,7 @@ import torch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.append(str(REPO))
 
-from share import archiving, figures, metrics, plotting, tracking, training
+from share import archiving, figures, metrics, plotting, temporal, tracking, training
 from share.corpus import MM, SimulationDataset
 from share.grid import load_run
 
@@ -55,7 +55,8 @@ def base_parser(name: str, doc: str) -> argparse.ArgumentParser:
     ap.add_argument(
         "--holdout", type=float, default=175.0,
         help="the power kept out of training entirely, and scored on. Not a random "
-             "sample of points from powers the model has already seen.",
+             "sample of points from powers the model has already seen. Ignored by "
+             "single-power control models.",
     )
     ap.add_argument(
         "--optimizer", choices=("adam", "lbfgs"), default="adam",
@@ -72,7 +73,7 @@ def base_parser(name: str, doc: str) -> argparse.ArgumentParser:
                     help="steps a batch is held for. When it turns over the curvature "
                          "history is dropped with it. 0 holds one batch for the whole run")
     ap.add_argument("--log-every", type=int, default=None,
-                    help="validation cadence; default: 250 (adam), 25 (lbfgs)")
+                    help="reporting cadence; default: 250 (adam), 25 (lbfgs)")
     ap.add_argument("--scalar-every", type=int, default=25)
     tracking.add_tracker_args(ap)
     ap.add_argument("--seed", type=int, default=0)
@@ -83,16 +84,17 @@ def base_parser(name: str, doc: str) -> argparse.ArgumentParser:
                     help="snapshots to cut through in the figures; default: three spread over the run")
     ap.add_argument("--tag", type=str, default=None, help="suffix on the archive entry")
     ap.add_argument("--lock", action="store_true")
+    temporal.add_args(ap)
     return ap
 
 
 class Predictor:
     """The model's field on the grid, through its own agent -- the contract, live.
 
-    Validation needs the whole volume at every snapshot of the held-out power, and every
-    model already knows how to produce one: that is what ``agent.py`` is for. Wrapping the
-    *live* network rather than a checkpoint means the agent sees each update as it happens,
-    so the figures, the metrics and the saved weights can never drift apart.
+    Validation and final scoring need the whole volume at every snapshot, and every model
+    already knows how to produce one: that is what ``agent.py`` is for. Wrapping the *live*
+    network rather than a checkpoint means the agent sees each update as it happens, so the
+    figures, the metrics and the saved weights can never drift apart.
     """
 
     def __init__(self, agent_cls, model, run, device):
@@ -118,7 +120,7 @@ class Predictor:
 class Setup:
     """What every model needs before it can build anything, gathered once."""
 
-    def __init__(self, a):
+    def __init__(self, a, train_power: float | None = None):
         for key, value in DEFAULTS[a.optimizer].items():
             if getattr(a, key) is None:
                 setattr(a, key, value)
@@ -133,30 +135,103 @@ class Setup:
         self.corpus = SimulationDataset.from_dir(
             self.run.dir, device=self.device, dtype=self.dtype
         )
-        self.train, self.held = self.corpus.split_by_power(a.holdout)
-        self.rise = self.corpus.temperature_rise(AMBIENT)
-        self.truth = self.run.dT(self.run.index_of(a.holdout))
-
-        print(
-            f"[data]  {self.run.dir.name}: {len(self.corpus):,} points, "
-            f"{[int(p) for p in self.corpus.powers]} W\n"
-            f"[split] {len(self.train):,} train, {len(self.held):,} held out at "
-            f"{int(a.holdout)} W -- a whole power, never seen"
-        )
+        self.validation = train_power is None
+        if self.validation:
+            self.train, self.held = self.corpus.split_by_power(a.holdout)
+            self.training_power = None
+            self.rise = self.corpus.temperature_rise(AMBIENT)
+            self.truth = self.run.dT(self.run.index_of(a.holdout))
+            print(
+                f"[data]  {self.run.dir.name}: {len(self.corpus):,} points, "
+                f"{[int(p) for p in self.corpus.powers]} W\n"
+                f"[split] {len(self.train):,} train, {len(self.held):,} held out at "
+                f"{int(a.holdout)} W -- a whole power, never seen"
+            )
+        else:
+            _, self.train = self.corpus.split_by_power(train_power)
+            self.held = None
+            self.training_power = float(train_power)
+            self.rise = self.train.temperature_rise(AMBIENT)
+            self.truth = self.run.dT(self.run.index_of(train_power))
+            a.training_power = self.training_power
+            a.validation = False
+            a.holdout = None
+            print(
+                f"[data]  {self.run.dir.name}: {len(self.corpus):,} points, "
+                f"{[int(p) for p in self.corpus.powers]} W\n"
+                f"[single power] {len(self.train):,} train rows at "
+                f"{int(self.training_power)} W -- no validation split"
+            )
 
     def to(self, model):
         return model.to(device=self.device, dtype=self.dtype)
 
 
-def prepare(name: str, doc: str, add_args, argv) -> Setup:
+def prepare(
+    name: str,
+    doc: str,
+    add_args,
+    argv,
+    *,
+    train_power: float | None = None,
+) -> Setup:
     """Parse the arguments a model takes and load what it will be fitted to."""
     ap = base_parser(name, doc)
     add_args(ap)
-    return Setup(ap.parse_args(argv))
+    args = ap.parse_args(argv)
+    temporal.validate(args, ap)
+    return Setup(args, train_power=train_power)
 
 
-def finish(name, a, run, model, architecture, predict, truth, entry, result, extra=None):
+def finish(
+    name,
+    a,
+    run,
+    model,
+    architecture,
+    predict,
+    truth,
+    entry,
+    result,
+    extra=None,
+    *,
+    training_power: float | None = None,
+):
     """Score every power, render the figures, close the archive entry."""
+    if training_power is not None:
+        power = int(training_power)
+        mine = predict(training_power)
+        score = metrics.score(mine, truth)
+        print(f"\ntraining power {power} W")
+        print(
+            f"RMSE={score['rmse']:.3f}K  Linf={score['linf']:.1f}K  "
+            f"peak={score['peak']:+.2f}%"
+        )
+
+        want = a.times or [
+            float(run.t[len(run.t) // 4]),
+            float(run.t[len(run.t) // 2]),
+            float(run.t[-1]),
+        ]
+        plotting.planes(truth, mine, run, power, entry.figures / "field.png", name)
+        plotting.scanline(truth, mine, run, power, want, entry.figures / "scanline.png", name)
+        figures.publish(entry.dir)
+
+        archiving.finalise(
+            entry,
+            run,
+            config={**vars(a), "architecture": architecture, **(extra or {})},
+            metrics={
+                "wall_s": round(result.wall_s, 1),
+                "train_loss": result.best,
+                "checkpoint_step": result.best_step,
+                "training_power": power,
+                "train_power_score": score,
+            },
+            lock=a.lock,
+        )
+        return
+
     scores = {}
     for i, p in enumerate(run.powers):
         scores[int(p)] = metrics.score(predict(float(p)), run.dT(i))
@@ -197,14 +272,37 @@ def go(name, s: Setup, model, architecture, agent_cls, step, extra=None) -> None
     """
     a, run = s.args, s.run
     predict = Predictor(agent_cls, model, run, s.device)
-    entry = archiving.open_entry(name, run, a.tag)
+    archive_name = temporal.archive_model(name, a)
+    entry = archiving.open_entry(archive_name, run, a.tag, source_model=name)
     payload = {
         "architecture": architecture,
         "bounds": predict.agent.bounds.cpu(),
         "shape": predict.agent.shape,
-        "holdout": a.holdout,
     }
+    if s.validation:
+        payload["holdout"] = a.holdout
+    else:
+        payload["training_power"] = s.training_power
     result = training.run(
-        entry, model, step, lambda: predict(a.holdout), s.truth, a, payload, s.generator
+        entry,
+        model,
+        step,
+        (lambda: predict(a.holdout)) if s.validation else None,
+        s.truth if s.validation else None,
+        a,
+        payload,
+        s.generator,
     )
-    finish(name, a, run, model, architecture, predict, s.truth, entry, result, extra)
+    finish(
+        name,
+        a,
+        run,
+        model,
+        architecture,
+        predict,
+        s.truth,
+        entry,
+        result,
+        extra,
+        training_power=s.training_power,
+    )

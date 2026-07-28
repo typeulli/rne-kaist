@@ -38,6 +38,8 @@ from typing import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
+from share.temporal import varied_silu_time
+
 from .laser import beam_gaussian
 
 INPUT_DIM = 5  # (P, t, z, y, x)
@@ -80,7 +82,7 @@ class GatedMLP(nn.Module):
 
     def __init__(
         self,
-        hidden_layers: Sequence[int] = (256, 256, 256, 256),
+        hidden_layers: Sequence[int] = (64, 64, 64),
         activation: type[nn.Module] = nn.SiLU,
         dropout: float = 0.0,
         use_bias: bool = True,
@@ -90,6 +92,7 @@ class GatedMLP(nn.Module):
         temperature_scale: float = 1.0,
         gaussian_exponent_scale: float = 1.0,
         gate_offset: float = 0.5,
+        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         """``gaussian_exponent_scale`` is the ``k`` of the Gaussian gate applied in
         :meth:`forward`: ``k > 1`` tightens the envelope around the beam, ``k < 1``
@@ -117,6 +120,7 @@ class GatedMLP(nn.Module):
         # rest of the output, and the gate-independent offset is `self.bias`.
         layers.append(nn.Linear(current, 1, bias=False))
         self.network = nn.Sequential(*layers)
+        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
         self.bias = nn.Parameter(torch.zeros(1)) if use_bias else None
         # The `p` of `G = g + p`: the floor the gate relaxes to away from the beam.
         self.gate_offset = nn.Parameter(torch.tensor(float(gate_offset)))
@@ -138,6 +142,7 @@ class GatedMLP(nn.Module):
             )
 
         normalised = (inputs - self.input_mean) / self.input_scale
+        normalised = varied_silu_time(normalised, 1, self.time_silu_beta)
         # The gaussian is built from the physical columns, so it stays in metres and
         # seconds while the dense stack sees O(1) values.
         gate = (

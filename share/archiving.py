@@ -119,10 +119,16 @@ def drop_live_link(entry: Entry) -> None:
         shutil.rmtree(live, ignore_errors=True)
 
 
-def open_entry(model: str, run, tag: str | None = None, root: Path = ARCHIVE) -> Entry:
+def open_entry(
+    model: str,
+    run,
+    tag: str | None = None,
+    root: Path = ARCHIVE,
+    source_model: str | None = None,
+) -> Entry:
     """Create the entry and the directories the run is about to write into."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    entry = Entry(dir=root / _name(model, run, tag, stamp), model=model)
+    entry = Entry(dir=root / _name(model, run, tag, stamp), model=source_model or model)
     if entry.dir.exists():
         raise FileExistsError(entry.dir)
     entry.figures.mkdir(parents=True)

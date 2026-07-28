@@ -4,9 +4,9 @@ The nine models this repository absorbed each carried their own copy of the loop
 2,300 lines of it, differing in one line. Data-only models compute
 ``criterion(model(inputs), target)``; physics-informed ones compute
 ``criterion(model, **sampler.batches(...))`` and get a dict of components back. Everything
-around that -- the schedule, the gradient clip, the logging, the validation cadence, the
-best-checkpoint bookkeeping -- was copied nine times, which is nine places for a fix to
-land in eight of them.
+around that -- the schedule, the gradient clip, the logging, validation or final-step
+checkpointing -- was copied nine times, which is nine places for a fix to land in eight
+of them.
 
 So a model supplies a ``step()`` returning ``(total, components)``, and the rest lives
 here once. That also means the optimiser is chosen in one place, which is what makes
@@ -18,8 +18,9 @@ plate, and the two come apart: a model can sit at 14 K RMSE while flattening the
 44%, and that model looked best by the metric it was chosen with. So the score here is
 composite -- see :func:`select` -- and the peak has a say in it.
 
-**Validation is a held-out power.** Not a random tenth of the points drawn from powers the
-model already trains on. The harder question is the one a surrogate exists to answer.
+**Validation, when enabled, is a held-out power.** Not a random tenth of the points drawn
+from powers the model already trains on. Single-power controls deliberately omit
+validation and retain the final optimisation step instead.
 """
 
 from __future__ import annotations
@@ -110,22 +111,27 @@ def run(
     entry: archiving.Entry,
     model: torch.nn.Module,
     step: StepFn,
-    field: FieldFn,
-    truth: np.ndarray,
+    field: FieldFn | None,
+    truth: np.ndarray | None,
     args,
     payload: dict,
     generator: torch.Generator,
 ) -> Result:
-    """Train, validate on the held-out power, and leave the best checkpoint in ``entry``.
+    """Train and leave the selected or final checkpoint in ``entry``.
 
     ``step()`` runs one optimisation step's forward pass and returns its loss and the
-    components to log. ``field()`` returns the model's dT on the full grid of the held-out
-    power, which ``truth`` is measured against with :mod:`share.metrics`.
+    components to log. When supplied, ``field()`` returns the model's dT on the full grid
+    of the held-out power, which ``truth`` is measured against with :mod:`share.metrics`.
+    When both are omitted, the final step is checkpointed without validation.
 
     ``generator`` is the one every sampler draws from, and it is how L-BFGS gets the fixed
     objective it needs without a single model having to know that it exists: rewind the
     generator and ``step()`` redraws the batch it drew last time, to the point.
     """
+    if (field is None) != (truth is None):
+        raise ValueError("field and truth must either both be set or both be omitted")
+    validation = field is not None
+
     opt, sched = optimiser_for(model, args)
     best = BestCheckpoint(entry.checkpoint, mode="min")
     tracker = tracking.make_tracker(
@@ -192,22 +198,39 @@ def run(
             progress.set_postfix(loss=f"{total.detach().item():.3e}", best=f"{best.best:.2f}")
 
         if iteration % args.log_every == 0 or iteration == args.iterations:
-            model.eval()
-            score = metrics.score(field(), truth)
-            for name, value in score.items():
-                tracker.add_scalar(f"val/{name}", value, iteration)
-            tracker.add_scalar("val/select", select(score), iteration)
+            if validation:
+                model.eval()
+                score = metrics.score(field(), truth)
+                for name, value in score.items():
+                    tracker.add_scalar(f"val/{name}", value, iteration)
+                tracker.add_scalar("val/select", select(score), iteration)
 
-            progress.write(
-                f"[{iteration:6d}] loss={total.detach().item():.4e} | "
-                f"rmse={score['rmse']:7.3f}K  linf={score['linf']:7.1f}K  "
-                f"peak={score['peak']:+7.2f}%  select={select(score):.3f}"
-            )
-            if best.update(select(score), {**payload, "model": model.state_dict(), **score}, iteration):
-                progress.write(f"{'':>9}  ^ best so far")
+                progress.write(
+                    f"[{iteration:6d}] loss={total.detach().item():.4e} | "
+                    f"rmse={score['rmse']:7.3f}K  linf={score['linf']:7.1f}K  "
+                    f"peak={score['peak']:+7.2f}%  select={select(score):.3f}"
+                )
+                if best.update(
+                    select(score),
+                    {**payload, "model": model.state_dict(), **score},
+                    iteration,
+                ):
+                    progress.write(f"{'':>9}  ^ best so far")
+            else:
+                progress.write(f"[{iteration:6d}] loss={total.detach().item():.4e}")
 
     progress.close()
+    if not validation:
+        final_loss = total.detach().item()
+        best.update(
+            final_loss,
+            {**payload, "model": model.state_dict(), "train_loss": final_loss},
+            args.iterations,
+        )
     tracker.close()
     wall = time.time() - started
-    print(f"\n[done] best select {best.best:.3f} at step {best.step}  ({wall:.0f} s)")
+    if validation:
+        print(f"\n[done] best select {best.best:.3f} at step {best.step}  ({wall:.0f} s)")
+    else:
+        print(f"\n[done] final loss {best.best:.4e} at step {best.step}  ({wall:.0f} s)")
     return Result(best=best.best, best_step=best.step or 0, wall_s=wall)

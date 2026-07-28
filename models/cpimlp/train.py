@@ -1,10 +1,8 @@
 """The control for pimlp: physics-informed, and blind to the laser power.
 
-Ported from ``typeulli-model-training/models/cpimlp``. Its ``model.py``, ``loss.py``,
-``dataset.py`` and ``agent.py`` came across untouched: the physics in them is calibrated
-in SI, and a unit slip inside a residual trains happily and is wrong. Only the harness
-around them changed -- the split is a held-out power, the checkpoint is chosen on more
-than RMSE, and the run writes into an archive entry rather than a global ``runs/``.
+The control is fitted only to the 175 W field, and its physics residuals use that same
+power. There is no held-out validation split: the final optimisation step is checkpointed
+and plotted against the 175 W training field.
 """
 
 from __future__ import annotations
@@ -14,7 +12,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from share import harness
+from share import harness, temporal
 
 from .agent import CPiMLPAgent
 from .dataset import CPiMLPDataset, normalisation
@@ -29,6 +27,7 @@ from .model import ControlPhysicsMLP
 
 NAME = "cpimlp"
 AMBIENT = 298.0
+TRAINING_POWER = 175.0
 
 
 def add_args(ap) -> None:
@@ -39,7 +38,7 @@ def add_args(ap) -> None:
     ap.add_argument("--w-pde", type=float, default=1.0)
     ap.add_argument("--w-bc", type=float, default=1.0)
     ap.add_argument("--w-ic", type=float, default=1.0)
-    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64, 64],
+    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64],
                     help="hidden layer widths")
     ap.add_argument("--gaussian-exponent-scale", type=float, default=1.0)
     ap.add_argument("--physics-power", type=float, default=None,
@@ -48,15 +47,13 @@ def add_args(ap) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    s = harness.prepare(NAME, __doc__, add_args, argv)
+    s = harness.prepare(NAME, __doc__, add_args, argv, train_power=TRAINING_POWER)
     a = s.args
-    domain, max_power = s.corpus.domain, s.corpus.max_power
+    domain, max_power = s.corpus.domain, s.train.max_power
 
-    # The power the physics is pinned to. The corpus mean is the least arbitrary single
-    # choice available: it is the power whose field the data term, which averages over all
-    # of them, is closest to asking for.
+    # Data and physics describe the same single-power problem.
     if a.physics_power is None:
-        a.physics_power = float(s.corpus.powers.mean())
+        a.physics_power = TRAINING_POWER
 
     sampler = CPiMLPDataset(
         s.train, s.generator,
@@ -73,6 +70,7 @@ def main(argv: list[str] | None = None) -> None:
         temperature_scale=s.rise,
         gaussian_exponent_scale=a.gaussian_exponent_scale,
         physics_power=a.physics_power,
+        time_silu_beta=temporal.silu_beta(a),
     )
     model = s.to(ControlPhysicsMLP(**architecture))
 
@@ -83,7 +81,13 @@ def main(argv: list[str] | None = None) -> None:
         peak_flux=float(peak_laser_flux(max_power)),
     )
     weights = LossWeights(data=a.w_data, pde=a.w_pde, bc=a.w_bc, ic=a.w_ic)
-    criterion = PINNLoss(PROPERTIES, weights=weights, scales=scales)
+    criterion = PINNLoss(
+        PROPERTIES,
+        weights=weights,
+        scales=scales,
+        time_weight_end=temporal.weight_end(a),
+        max_time=float(domain.upper[3]),
+    )
 
     def step():
         total, components = criterion(

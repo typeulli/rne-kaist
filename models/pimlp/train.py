@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from share import harness
+from share import harness, temporal
 
 from .agent import PiMLPAgent
 from .dataset import PiMLPDataset, normalisation
@@ -39,7 +39,7 @@ def add_args(ap) -> None:
     ap.add_argument("--w-pde", type=float, default=1.0)
     ap.add_argument("--w-bc", type=float, default=1.0)
     ap.add_argument("--w-ic", type=float, default=1.0)
-    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64, 64],
+    ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64, 64],
                     help="hidden layer widths")
     ap.add_argument("--gaussian-exponent-scale", type=float, default=1.0)
 
@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> None:
         temperature_offset=PROPERTIES.ambient_temperature,
         temperature_scale=s.rise,
         gaussian_exponent_scale=a.gaussian_exponent_scale,
+        time_silu_beta=temporal.silu_beta(a),
     )
     model = s.to(PhysicsMLP(**architecture))
 
@@ -68,7 +69,13 @@ def main(argv: list[str] | None = None) -> None:
         peak_flux=float(peak_laser_flux(max_power)),
     )
     weights = LossWeights(data=a.w_data, pde=a.w_pde, bc=a.w_bc, ic=a.w_ic)
-    criterion = PINNLoss(PROPERTIES, weights=weights, scales=scales)
+    criterion = PINNLoss(
+        PROPERTIES,
+        weights=weights,
+        scales=scales,
+        time_weight_end=temporal.weight_end(a),
+        max_time=float(domain.upper[3]),
+    )
 
     def step():
         total, components = criterion(
