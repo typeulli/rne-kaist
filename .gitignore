@@ -8,8 +8,8 @@ data/
 # share/archiving.py, and far too large to track.
 archive/
 
-# TensorBoard watches this: one junction per run, pointing into archive/<entry>/tensorboard.
-# Costs nothing, deleting one does not touch the archive.
+# TensorBoard watches this: one directory per run, holding hard links to the event files
+# in archive/<entry>/tensorboard. Costs nothing, deleting one does not touch the archive.
 runs/
 
 # A flat gallery of the latest figures per model+tag, mirrored out of archive/ by

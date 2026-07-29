@@ -81,15 +81,25 @@ Get-NetTCPConnection -LocalPort 6006,8080 -State Listen |
 
 **파일 서버는 반대로 `--bind 10.8.0.2`로 묶습니다.** `0.0.0.0`으로 열면 공인 IP와 집 LAN 쪽으로도 폴더 전체가 노출됩니다. VPN 인터페이스에만 묶어 두면 외부에서 직접 접근할 수 없습니다.
 
-**`--logdir runs`입니다.** 이벤트 파일 자체는 아카이브 엔트리 안(`archive/<entry>/tensorboard/`)에 있고, `runs/`에는 엔트리를 가리키는 **정션**만 들어갑니다. `share/archiving.py`의 `live_link()`가 학습 시작 시 하나씩 걸어줍니다.
+**`--logdir runs`입니다.** 이벤트 파일 자체는 아카이브 엔트리 안(`archive/<entry>/tensorboard/`)에 있고, `runs/<entry>/`에는 그 이벤트 파일을 가리키는 **하드 링크**가 들어갑니다. `share/archiving.py`의 `live_link()`가 학습이 시작되고 이벤트 파일이 만들어진 뒤에 하나씩 걸어줍니다.
 
-`--logdir archive`로 열면 **지금까지 학습한 모든 run이 사이드바에 뜹니다.** 아카이브는 *기록*이고 TensorBoard는 *모니터*라, 지금 돌고 있는 게 30개 이력에 묻힙니다. 그래서 `runs/`를 봅니다. 정션은 공짜고 지워도 아카이브는 안 건드리므로, 목록이 지저분해지면 `runs/`를 통째로 비우면 됩니다. 전체 이력을 *비교하고 싶을 때만* `--logdir archive`로 띄우세요.
+**정션이나 심링크가 아니라 하드 링크인 이유는 `runs/`를 마음 놓고 지우기 위해서입니다.** `rm -rf`는 정션을 따라 들어가고, PowerShell의 `Remove-Item -Recurse`는 정션과 심링크를 모두 따라갑니다. 어느 쪽이든 `runs/`에 겨누면 링크를 통과해 아카이브의 이벤트 파일까지 지웁니다. 하드 링크는 같은 바이트에 붙은 두 번째 *이름*이라 그럴 수 없습니다. `runs/` 쪽 이름을 지워도 `archive/` 쪽 이름이 데이터를 그대로 붙들고 있고, 학습 프로세스는 아카이브 이름으로 계속 append하며 TensorBoard는 이쪽 이름으로 같은 바이트를 읽습니다.
+
+`--logdir archive`로 열면 **지금까지 학습한 모든 run이 사이드바에 뜹니다.** 아카이브는 *기록*이고 TensorBoard는 *모니터*라, 지금 돌고 있는 게 100개 넘는 이력에 묻힙니다. 그래서 `runs/`를 봅니다. 하드 링크는 용량을 따로 쓰지 않고 지워도 아카이브를 건드리지 않으므로, 목록이 지저분해지면 `runs/`를 통째로 비우면 됩니다. 전체 이력을 *비교하고 싶을 때만* `--logdir archive`로 띄우세요.
+
+이미 끝난 run을 사이드바에 다시 올릴 때도 같은 함수를 그대로 부릅니다. 아래는 7월 28일 c계열 `pady60` 엔트리 9개를 올리는 예시이고, 바꿔야 하는 건 `glob()`의 패턴뿐입니다.
+
+```powershell
+python -c "import sys; sys.path.insert(0,'.'); from share.archiving import ARCHIVE, Entry, live_link; [live_link(Entry(dir=d, model=d.name.split('_')[1])) for d in sorted(ARCHIVE.glob('20260728-*_c*mlp_*-pady60*'))]"
+```
 
 `typeulli-model-training/`의 run도 보려면 그쪽 `runs/` 디렉터리 전체에 정션을 하나 겁니다.
 
 ```powershell
 New-Item -ItemType Junction -Path "runs\typeulli" -Target "typeulli-model-training\runs"
 ```
+
+이건 `live_link()`가 거는 하드 링크가 아니라 손으로 거는 정션입니다. 그래서 **걸어 둔 동안에는 `runs/`를 통째로 지우면 안 됩니다.** 삭제가 정션을 따라 들어가 저쪽 `runs/`를 비웁니다. 목록을 정리할 거면 정션부터 떼세요. `cmd /c rmdir "runs\typeulli"`는 링크만 지우고 대상은 건드리지 않습니다.
 
 **`archive\`의 ACL 잠금은 구조가 확정되면 겁니다 (현재 미적용).** 연구 데이터 보존용입니다. 해제가 필요하면:
 
