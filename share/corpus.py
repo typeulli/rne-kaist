@@ -409,6 +409,74 @@ class SimulationDataset(Dataset):
             raise ValueError(f"no rows at t = {float(time)} s")
         return selected
 
+    def with_ambient_y_padding(
+        self, last_index: int, ambient: float
+    ) -> "SimulationDataset":
+        """Extend the y grid through ``last_index`` with ambient-labelled layers.
+
+        The solver stops at y = 10 mm, but the plate does not: the field is simply
+        cold out there, and nothing in the corpus says so. A network fitted to the
+        corpus alone is free to do whatever it likes past the last sampled row, and
+        what it does is bend -- the boundary is where an unconstrained fit has the
+        least to lose. These rows say "ambient, all the way out", which costs the
+        fit nothing where it already had data and pins it where it did not.
+
+        Existing y coordinates are read as indices ``0 .. ny - 1``. New layers keep
+        the measured spacing and duplicate every ``(x, z, t, P)`` present on the
+        current upper-y face, replacing only y and the temperature.
+
+        **These are labels, not domain.** The padded rows widen what the network is
+        normalised over, because they are points it is asked about; they do not
+        widen where the physics is solved. A PDE residual or a lateral boundary
+        condition placed out here would be describing a region the solver never
+        modelled -- see share/padding.py, which keeps the two apart.
+        """
+        if last_index < 0:
+            raise ValueError(f"last y index must be non-negative, got {last_index}")
+
+        y = torch.unique(self.coords[:, 1], sorted=True)
+        if y.numel() < 2:
+            raise ValueError("ambient y padding needs at least two existing y coordinates")
+        current_last = y.numel() - 1
+        if last_index < current_last:
+            raise ValueError(
+                f"cannot pad through y index {last_index}; data already reaches "
+                f"index {current_last}"
+            )
+        count = last_index - current_last
+        if count == 0:
+            return self
+
+        differences = y[1:] - y[:-1]
+        step = differences[0]
+        if not torch.allclose(
+            differences, step.expand_as(differences), rtol=1e-5, atol=1e-9
+        ):
+            raise ValueError("ambient y padding requires a uniformly spaced y grid")
+
+        edge = self.coords[:, 1] == y[-1]
+        edge_count = int(edge.sum())
+        if edge_count == 0:
+            raise ValueError("could not find rows on the upper-y face")
+
+        padded_coords = self.coords[edge].repeat((count, 1))
+        padded_y = y[-1] + step * torch.arange(
+            1, count + 1, device=self.coords.device, dtype=self.coords.dtype
+        )
+        padded_coords[:, 1] = padded_y.repeat_interleave(edge_count)
+        padded_power = self.power[edge].repeat((count, 1))
+        padded_temperature = torch.full(
+            (count * edge_count, 1),
+            ambient,
+            device=self.temperature.device,
+            dtype=self.temperature.dtype,
+        )
+        return SimulationDataset(
+            torch.cat((self.coords, padded_coords)),
+            torch.cat((self.power, padded_power)),
+            torch.cat((self.temperature, padded_temperature)),
+        )
+
     def split(
         self, val_fraction: float, generator: torch.Generator
     ) -> tuple["SimulationDataset", "SimulationDataset"]:

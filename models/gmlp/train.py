@@ -27,7 +27,7 @@ from torch import Tensor
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from share import entry
+from share import entry, padding
 from share.corpus import SimulationDataset
 from share.utils import (
     add_optimizer_args,
@@ -97,6 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--double", action="store_true", help="run in float64")
     entry.add_args(parser)
+    padding.add_args(parser)
     parser.add_argument("--no-progress", action="store_true", help="disable the tqdm bar")
     parser.add_argument(
         "--gaussian-exponent-scale",
@@ -130,11 +131,17 @@ def main(argv: list[str] | None = None) -> None:
         clip_below=AMBIENT_TEMPERATURE if CLIP_SUBAMBIENT else None,
         exclude_steps=args.exclude,
     )
+    # Before padding: where the solver actually solved, and so the only place a
+    # physics residual or a reconstruction grid means anything.
+    physics_domain = corpus.domain
+    corpus = padding.apply(corpus, args, AMBIENT_TEMPERATURE)
+    # After padding: what the network is normalised over, padded rows included.
     domain = corpus.domain
     temperature_rise = corpus.temperature_rise(AMBIENT_TEMPERATURE)
 
     generator = torch.Generator(device=device).manual_seed(args.seed)
     train_split, val_split = corpus.split(args.val_fraction, generator)
+    val_split = padding.strip(val_split, physics_domain)
     sampler = GMLPDataset(train_split, generator)
     val_inputs, val_target = GMLPDataset(val_split, generator).all()
 
@@ -230,7 +237,7 @@ def main(argv: list[str] | None = None) -> None:
             {
                 "model": model.state_dict(),
                 "architecture": architecture,
-                "bounds": domain.bounds.detach().cpu(),
+                "bounds": physics_domain.bounds.detach().cpu(),
                 "val_rmse": rmse,
                 "epoch": epoch,
             },
