@@ -15,7 +15,7 @@ from torch import Tensor
 
 from share.agent import ArrayLike, BaseAgent
 from share.corpus import DEFAULT_FIELD_SHAPE
-from share.checkpoints import load_checkpoint, resolve_device
+from share.utils import load_checkpoint, resolve_device
 
 from .model import GDoN
 

@@ -38,8 +38,6 @@ from typing import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from share.temporal import varied_silu_time
-
 INPUT_DIM = 4  # (t, z, y, x)
 INPUT_NAMES = ("t", "z", "y", "x")
 
@@ -115,7 +113,7 @@ class ControlPhysicsMLP(nn.Module):
 
     def __init__(
         self,
-        hidden_layers: Sequence[int] = (64, 64, 64),
+        hidden_layers: Sequence[int] = (256, 256, 256, 256),
         activation: type[nn.Module] = nn.SiLU,
         dropout: float = 0.0,
         input_mean: Sequence[float] | None = None,
@@ -124,7 +122,6 @@ class ControlPhysicsMLP(nn.Module):
         temperature_scale: float = 1.0,
         gaussian_exponent_scale: float = 1.0,
         physics_power: float = 0.0,
-        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         """See the class docstring for the normalisation. Neither
         ``gaussian_exponent_scale`` nor ``physics_power`` is consumed by
@@ -147,7 +144,6 @@ class ControlPhysicsMLP(nn.Module):
             current = width
         layers.append(nn.Linear(current, 1))
         self.network = nn.Sequential(*layers)
-        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
 
         self.register_buffer("input_mean", _normalisation_buffer(input_mean, INPUT_DIM, 0.0))
         self.register_buffer("input_scale", _normalisation_buffer(input_scale, INPUT_DIM, 1.0))
@@ -175,7 +171,6 @@ class ControlPhysicsMLP(nn.Module):
         inputs = torch.cat((t, z, y, x), dim=-1)
 
         normalised = (inputs - self.input_mean) / self.input_scale
-        normalised = varied_silu_time(normalised, 0, self.time_silu_beta)
         return self.temperature_offset + self.temperature_scale * self.network(normalised)
 
     def derivatives(

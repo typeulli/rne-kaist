@@ -1,18 +1,4 @@
-"""Shared access to the solver output: the point cloud every coordinate model reads.
-
-Lifted from ``typeulli-model-training/dataset.py`` and kept close to it on purpose --
-the models copied alongside it were written against this exact API, in SI units and
-this exact axis order, and a unit slip inside a PDE residual is the kind of bug that
-trains happily and is wrong. Three things changed, and nothing else:
-
-* it reads ``data/<run>/`` rather than a sibling checkout;
-* :meth:`SimulationDataset.split_by_power` holds out a *power*, not a random tenth
-  of the points -- the split the surrogate is actually meant to survive;
-* the ``train``/``valid`` directory convention is gone with it.
-
-The original docstring follows.
-
-Shared access to the simulation output.
+"""Shared access to the simulation output produced by ``rne-am-simulation``.
 
 Every model in ``models/`` reads the same ``.npy`` corpus through this module, so
 the on-disk layout, the unit conversion and the train/validation split are
@@ -61,19 +47,22 @@ from torch.utils.data import Dataset
 
 MM = 1.0e-3
 
-REPO = Path(__file__).resolve().parent.parent
-DATA_ROOT = REPO / "data"
+# One level up from share/, unlike upstream where this file sits at the root.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# A run directory holds every power together; which one is held out is a training
-# argument, not a directory layout. See SimulationDataset.split_by_power.
+# A solver run directory holds every power together as `data/<run>/data_*.npy`,
+# rather than upstream's train/valid split across two sibling trees. Which power
+# is held out is a training argument, so there is nothing to separate on disk.
+DATA_ROOT = PROJECT_ROOT / "data"
 DEFAULT_DATA_DIR = DATA_ROOT
+DEFAULT_VALID_DIR = DATA_ROOT
 
 # The resolution of the shipped simulation, as ``(D, H, W) = (nz, ny, nx)``.
 # Agents default to reconstructing the field on exactly this grid.
 DEFAULT_FIELD_SHAPE = (25, 41, 161)
 
 
-def find_data_files(data_dir: Path) -> list[Path]:
+def find_data_files(data_dir: Path = DEFAULT_DATA_DIR) -> list[Path]:
     """Every ``.npy`` under ``data_dir``, recursively, in a stable order."""
     paths = sorted(data_dir.rglob("*.npy"))
     if not paths:
@@ -120,6 +109,31 @@ class Grid:
         """``(D, H, W) = (nz, ny, nx)``."""
         return (self.z.size, self.y.size, self.x.size)
 
+    def exclude_initial_steps(self, count: int) -> "Grid":
+        """This grid without its first ``count`` time steps.
+
+        The ``t`` axis and the leading axis of ``temperature`` are cut together,
+        so the result is still a complete structured grid -- one that simply
+        starts later.
+        """
+        if count < 0:
+            raise ValueError(f"count must be non-negative, got {count}")
+        if count == 0:
+            return self
+        if count >= self.t.size:
+            raise ValueError(
+                f"cannot exclude {count} of the {self.t.size} time steps in {self.name}"
+            )
+        return Grid(
+            name=self.name,
+            x=self.x,
+            y=self.y,
+            z=self.z,
+            t=self.t[count:],
+            temperature=self.temperature[count:],
+            power=self.power,
+        )
+
 
 def load_grid(path: Path) -> Grid:
     """Reshape an ``[N, 6]`` file of ``(x, y, z, t, P, T)`` rows onto its grid."""
@@ -160,7 +174,7 @@ def file_power(path: Path) -> float:
 
 
 def find_grid(
-    data_dir: Path, power: float = 0.0, tolerance: float = 1e-9
+    data_dir: Path = DEFAULT_DATA_DIR, power: float = 0.0, tolerance: float = 1e-9
 ) -> Grid:
     """Load the simulation file whose laser power matches ``power``."""
     available = []
@@ -245,6 +259,7 @@ class SimulationDataset(Dataset):
         dtype: torch.dtype = torch.float32,
         device: torch.device | str = "cpu",
         clip_below: float | None = None,
+        exclude_steps: int = 0,
         verbose: bool = True,
     ) -> "SimulationDataset":
         """Load and concatenate ``paths``.
@@ -253,6 +268,11 @@ class SimulationDataset(Dataset):
         (~5% of the corpus) are a solver artefact -- with heating only, ``T`` can
         never fall below ``T_amb`` -- but they are left untouched unless asked
         for, rather than silently editing the source data.
+
+        ``exclude_steps`` drops the first that many time steps; see
+        :meth:`exclude_initial_steps`. It is applied here, before the split, so
+        the excluded steps are absent from the validation half as well and the
+        domain the models derive from the corpus contracts with them.
         """
         if not paths:
             raise FileNotFoundError("no .npy files given")
@@ -289,11 +309,12 @@ class SimulationDataset(Dataset):
         def stack(blocks: list[np.ndarray]) -> Tensor:
             return torch.as_tensor(np.concatenate(blocks), dtype=dtype, device=device)
 
-        return cls(stack(coord_blocks), stack(power_blocks), stack(temperature_blocks))
+        dataset = cls(stack(coord_blocks), stack(power_blocks), stack(temperature_blocks))
+        return dataset.exclude_initial_steps(exclude_steps, verbose=verbose)
 
     @classmethod
     def from_dir(
-        cls, data_dir: Path, **kwargs
+        cls, data_dir: Path = DEFAULT_DATA_DIR, **kwargs
     ) -> "SimulationDataset":
         """Load every ``.npy`` under ``data_dir``, recursively."""
         return cls.from_files(find_data_files(data_dir), **kwargs)
@@ -323,6 +344,11 @@ class SimulationDataset(Dataset):
         return torch.unique(self.power)
 
     @property
+    def times(self) -> Tensor:
+        """The distinct sample times present, ascending -- the corpus's time steps."""
+        return torch.unique(self.coords[:, 3])
+
+    @property
     def max_power(self) -> float:
         return float(self.powers.max())
 
@@ -337,126 +363,56 @@ class SimulationDataset(Dataset):
             self.coords[index], self.power[index], self.temperature[index]
         )
 
-    def excluding_time(
-        self, value: float = 0.0, tolerance: float = 1e-12
+    def exclude_initial_steps(
+        self, count: int, verbose: bool = False
     ) -> "SimulationDataset":
-        """Return the rows whose time coordinate is not ``value``.
+        """Every row except those of the first ``count`` time steps.
 
-        This is intended for temporal ablations of the labelled data. Physics-informed
-        models may still enforce their initial condition separately at ``t = 0``.
+        A time step is one distinct value of ``t``, not one row: the corpus is a
+        structured grid flattened, so a step carries ``nz * ny * nx`` rows at each
+        power and they are dropped together. The rows are all that is removed, so
+        :attr:`domain` -- which is read off the rows that remain -- starts at the
+        earliest step kept rather than at ``t = 0``.
         """
-        keep = (self.coords[:, 3] - value).abs() > tolerance
-        if not keep.any():
-            raise ValueError(f"excluding t = {value:g} leaves no labelled rows")
-        index = torch.arange(len(self), device=self.coords.device)
-        return self.subset(index[keep])
-
-    def excluding_initial_snapshots(
-        self, count: int, tolerance: float = 1e-12
-    ) -> "SimulationDataset":
-        """Return the rows after the first ``count`` distinct time coordinates."""
         if count < 0:
-            raise ValueError(f"snapshot count must be non-negative, got {count}")
+            raise ValueError(f"count must be non-negative, got {count}")
         if count == 0:
             return self
 
-        times = torch.unique(self.coords[:, 3], sorted=True)
+        times = self.times
         if count >= times.numel():
             raise ValueError(
-                f"excluding {count} initial snapshots leaves no labelled rows "
-                f"(dataset has {times.numel()})"
+                f"cannot exclude {count} of the {times.numel()} time steps present"
             )
-        keep = self.coords[:, 3] > times[count - 1] + tolerance
-        index = torch.arange(len(self), device=self.coords.device)
-        return self.subset(index[keep])
 
-    def with_ambient_y_padding(
-        self, last_index: int, ambient: float
-    ) -> "SimulationDataset":
-        """Extend the y grid through ``last_index`` with ambient-labelled layers.
-
-        Existing y coordinates are interpreted as indices ``0 .. ny - 1``. New
-        layers preserve the measured grid spacing and duplicate every combination
-        of ``(x, z, t, P)`` present on the current upper-y face, replacing only y
-        and temperature.
-        """
-        if last_index < 0:
-            raise ValueError(f"last y index must be non-negative, got {last_index}")
-
-        y = torch.unique(self.coords[:, 1], sorted=True)
-        if y.numel() < 2:
-            raise ValueError("ambient y padding needs at least two existing y coordinates")
-        current_last = y.numel() - 1
-        if last_index < current_last:
-            raise ValueError(
-                f"cannot pad through y index {last_index}; data already reaches "
-                f"index {current_last}"
+        # `cutoff` is one of the sampled times rather than a computed one, so the
+        # comparison is exact and needs no tolerance.
+        cutoff = times[count]
+        keep = self.coords[:, 3] >= cutoff
+        if verbose:
+            print(
+                f"[data] excluding the first {count} of {times.numel()} time steps "
+                f"(t < {float(cutoff):g} s): {int((~keep).sum())} rows dropped, "
+                f"{int(keep.sum())} kept"
             )
-        count = last_index - current_last
-        if count == 0:
-            return self
+        return self.subset(keep)
 
-        differences = y[1:] - y[:-1]
-        step = differences[0]
-        if not torch.allclose(
-            differences,
-            step.expand_as(differences),
-            rtol=1e-5,
-            atol=1e-9,
-        ):
-            raise ValueError("ambient y padding requires a uniformly spaced y grid")
+    def at_time(self, time: float | Tensor) -> "SimulationDataset":
+        """The rows sampled at exactly ``time``.
 
-        edge = self.coords[:, 1] == y[-1]
-        edge_count = int(edge.sum())
-        if edge_count == 0:
-            raise ValueError("could not find rows on the upper-y face")
-
-        padded_coords = self.coords[edge].repeat((count, 1))
-        padded_y = y[-1] + step * torch.arange(
-            1,
-            count + 1,
-            device=self.coords.device,
-            dtype=self.coords.dtype,
-        )
-        padded_coords[:, 1] = padded_y.repeat_interleave(edge_count)
-        padded_power = self.power[edge].repeat((count, 1))
-        padded_temperature = torch.full(
-            (count * edge_count, 1),
-            ambient,
-            device=self.temperature.device,
-            dtype=self.temperature.dtype,
-        )
-        return SimulationDataset(
-            torch.cat((self.coords, padded_coords)),
-            torch.cat((self.power, padded_power)),
-            torch.cat((self.temperature, padded_temperature)),
-        )
-
-    def split_by_power(
-        self, holdout: float, tolerance: float = 1e-9
-    ) -> tuple["SimulationDataset", "SimulationDataset"]:
-        """``(train, validation)`` split by laser power: the held-out one is never seen.
-
-        A random split by row asks whether the model can fill in points of a power it
-        has already been shown -- a far easier question than the one a surrogate exists
-        to answer, which is what happens at a power nobody simulated. Every number this
-        repository quotes for generalisation comes from here.
+        Compared exactly, which is safe because the caller takes ``time`` from
+        the data -- typically ``domain.lower[3]``, the earliest step present --
+        rather than computing it.
         """
-        held = (self.power.squeeze(-1) - holdout).abs() < tolerance
-        if not held.any():
-            available = [float(p) for p in self.powers]
-            raise ValueError(f"no rows at {holdout} W; the corpus holds {available}")
-        index = torch.arange(len(self), device=self.coords.device)
-        return self.subset(index[~held]), self.subset(index[held])
+        selected = self.subset(self.coords[:, 3] == time)
+        if len(selected) == 0:
+            raise ValueError(f"no rows at t = {float(time)} s")
+        return selected
 
     def split(
         self, val_fraction: float, generator: torch.Generator
     ) -> tuple["SimulationDataset", "SimulationDataset"]:
-        """Random ``(train, validation)`` split by row.
-
-        Kept for the models that were written against it, but it is not the split this
-        repository reports: see :meth:`split_by_power`.
-        """
+        """Random ``(train, validation)`` split by row."""
         if not 0.0 <= val_fraction < 1.0:
             raise ValueError(f"val_fraction must be in [0, 1), got {val_fraction}")
 

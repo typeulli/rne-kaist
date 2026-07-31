@@ -6,8 +6,6 @@ from typing import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from share.temporal import varied_silu_time
-
 
 def _as_layer_sizes(layer_sizes: Iterable[int] | None) -> list[int]:
     if layer_sizes is None:
@@ -235,7 +233,7 @@ class PiDoN(nn.Module):
     def __init__(
         self,
         branch_input_dim: int = 1,
-        hidden_layers: Sequence[int] | None = (64, 64, 64),
+        hidden_layers: Sequence[int] | None = (64, 64, 64, 64),
         latent_dim: int = 128,
         activation: type[nn.Module] = nn.Tanh,
         dropout: float = 0.0,
@@ -247,7 +245,6 @@ class PiDoN(nn.Module):
         temperature_offset: float = 0.0,
         temperature_scale: float = 1.0,
         gaussian_exponent_scale: float = 1.0,
-        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         """See the class docstring for the trunk/branch normalisation. ``gaussian_exponent_scale``
         is not consumed by :meth:`forward` -- it has no effect on the network itself -- it is
@@ -267,7 +264,6 @@ class PiDoN(nn.Module):
             dropout=dropout,
             use_bias=use_bias,
         )
-        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
 
         self.register_buffer(
             "coord_mean", _normalisation_buffer(coord_mean, self.trunk_input_dim, 0.0)
@@ -304,7 +300,6 @@ class PiDoN(nn.Module):
             )
 
         normalised_coords = (coords - self.coord_mean) / self.coord_scale
-        normalised_coords = varied_silu_time(normalised_coords, 3, self.time_silu_beta)
         normalised_power = (laser_power - self.branch_mean) / self.branch_scale
         latent = self.operator(normalised_power, normalised_coords)
         return self.temperature_offset + self.temperature_scale * latent

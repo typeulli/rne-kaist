@@ -27,8 +27,6 @@ from typing import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from share.temporal import varied_silu_time
-
 INPUT_DIM = 5  # (P, t, z, y, x)
 INPUT_NAMES = ("P", "t", "z", "y", "x")
 
@@ -63,14 +61,13 @@ class SimpleMLP(nn.Module):
 
     def __init__(
         self,
-        hidden_layers: Sequence[int] = (64, 64, 64),
+        hidden_layers: Sequence[int] = (256, 256, 256, 256),
         activation: type[nn.Module] = nn.SiLU,
         dropout: float = 0.0,
         input_mean: Sequence[float] | None = None,
         input_scale: Sequence[float] | None = None,
         temperature_offset: float = 0.0,
         temperature_scale: float = 1.0,
-        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         super().__init__()
         if temperature_scale == 0.0:
@@ -86,7 +83,6 @@ class SimpleMLP(nn.Module):
             current = width
         layers.append(nn.Linear(current, 1))
         self.network = nn.Sequential(*layers)
-        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
 
         self.register_buffer("input_mean", _normalisation_buffer(input_mean, INPUT_DIM, 0.0))
         self.register_buffer("input_scale", _normalisation_buffer(input_scale, INPUT_DIM, 1.0))
@@ -102,5 +98,4 @@ class SimpleMLP(nn.Module):
             )
 
         normalised = (inputs - self.input_mean) / self.input_scale
-        normalised = varied_silu_time(normalised, 1, self.time_silu_beta)
         return self.temperature_offset + self.temperature_scale * self.network(normalised)

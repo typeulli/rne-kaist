@@ -6,8 +6,6 @@ from typing import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from share.temporal import varied_silu_time
-
 from .laser import beam_gaussian
 
 
@@ -268,7 +266,7 @@ class GPiDoN(nn.Module):
     def __init__(
         self,
         branch_input_dim: int = 1,
-        hidden_layers: Sequence[int] | None = (64, 64, 64),
+        hidden_layers: Sequence[int] | None = (64, 64, 64, 64),
         latent_dim: int = 128,
         activation: type[nn.Module] = nn.Tanh,
         dropout: float = 0.0,
@@ -281,7 +279,6 @@ class GPiDoN(nn.Module):
         temperature_scale: float = 1.0,
         gaussian_exponent_scale: float = 1.0,
         gate_offset: float = 0.5,
-        time_silu_beta: Sequence[float] | None = None,
     ) -> None:
         """See the class docstring for the trunk/branch normalisation. ``gaussian_exponent_scale``
         is the ``k`` of the Gaussian gate applied in :meth:`forward`: ``k > 1`` tightens the
@@ -308,7 +305,6 @@ class GPiDoN(nn.Module):
         )
         # The `p` of `G = g + p`: the floor the gate relaxes to away from the beam.
         self.gate_offset = nn.Parameter(torch.tensor(float(gate_offset)))
-        self.time_silu_beta = tuple(time_silu_beta) if time_silu_beta is not None else None
 
         self.register_buffer(
             "coord_mean", _normalisation_buffer(coord_mean, self.trunk_input_dim, 0.0)
@@ -345,7 +341,6 @@ class GPiDoN(nn.Module):
             )
 
         normalised_coords = (coords - self.coord_mean) / self.coord_scale
-        normalised_coords = varied_silu_time(normalised_coords, 3, self.time_silu_beta)
         normalised_power = (laser_power - self.branch_mean) / self.branch_scale
         # The gate is built from the physical coords, so autograd carries it into
         # the derivatives the residuals in `loss.py` are written against. `p` is a
