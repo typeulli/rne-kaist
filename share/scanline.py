@@ -193,8 +193,19 @@ def draw(
     gaussian_window: float | None = None,
     ambient: float = AMBIENT_TEMPERATURE,
     beam_radius: float = BEAM_RADIUS * MM,
+    trained_from: float | None = None,
 ) -> Figure:
-    """Render one profile/error row per time, plus the surface-error history below."""
+    """Render one profile/error row per time, plus the surface-error history below.
+
+    ``trained_from`` is the earliest time the run was fitted on -- ``--exclude``
+    drops the steps before it and the domain contracts with them, so everything
+    earlier is outside the range the network was normalised over and it is free to
+    do anything at all there. It does: a run excluding two steps predicts 1693 K at
+    t = 0 where the plate is at 298 K. That is extrapolation, not error, and left
+    unmarked it takes the whole error axis with it and buries the region the run is
+    actually answerable for. Pass it and the untrained span is shaded, labelled, and
+    kept off the axis limits.
+    """
     # GridSpec rather than plt.subplots: the history row spans both columns and is
     # plotted against time, so it cannot share the x axis the rows above use.
     figure = plt.figure(figsize=(12, 3.1 * len(times) + 2.7), constrained_layout=True)
@@ -265,8 +276,12 @@ def draw(
                 )
 
         profile_axis.set_ylabel("T [K]")
+        untrained = trained_from is not None and actual["t"] < trained_from - 1e-9
+        title = f"t = {actual['t']:.2f} s   RMSE {rmse:.1f} K"
+        if untrained:
+            title += "   -- excluded from training"
         profile_axis.set_title(
-            f"t = {actual['t']:.2f} s   RMSE {rmse:.1f} K", fontsize=10
+            title, fontsize=10, color=PREDICTION_COLOUR if untrained else "black"
         )
         if row == 0:
             profile_axis.legend(frameon=False, fontsize=8)
@@ -331,12 +346,56 @@ def draw(
     for time in times:
         nearest = float(history_t[int(np.argmin(np.abs(history_t - time)))])
         history_axis.axvline(nearest, color=TRUTH_COLOUR, linewidth=0.9, alpha=0.45)
+
+    # Mark the steps --exclude dropped, and keep them off the axis limits. They sit
+    # outside the normalised domain, so what the network does there is unbounded and
+    # says nothing about the fit; scaled in, a single 1400 K extrapolation flattens
+    # every real error into the x axis.
+    trained = np.ones_like(history_t, dtype=bool)
+    if trained_from is not None:
+        trained = history_t >= trained_from - 1e-9
+    excluded = ~trained
+    if excluded.any() and trained.any():
+        history_axis.axvspan(
+            float(history_t[0]) - 0.05,
+            float(trained_from),
+            color=INK_SECONDARY,
+            alpha=0.10,
+            zorder=0,
+            linewidth=0,
+        )
+        top = float(max(history_worst[trained].max(), history_rmse[trained].max()))
+        history_axis.set_ylim(0.0, top * 1.3)
+        offscale = history_worst[excluded].max()
+        history_axis.text(
+            float(history_t[0]),
+            top * 1.22,
+            f"excluded from training\n(worst error {offscale:.0f} K, off scale)",
+            fontsize=7.5,
+            color=PREDICTION_COLOUR,
+            va="top",
+            ha="left",
+        )
+        # The predicted peak runs off with the error; hold the right axis to the
+        # span the two curves actually occupy where the run was fitted.
+        peaks = np.concatenate([peak_truth, peak_prediction[trained]])
+        low, high = float(peaks.min()), float(peaks.max())
+        pad = max(0.05 * (high - low), 1.0)
+        temperature_axis.set_ylim(low - pad, high + pad)
+
     history_axis.set_xlabel("t [s]")
     history_axis.set_ylabel("error over the plane [K]")
     temperature_axis.set_ylabel("peak T on the plane [K]")
+    worst_label = (
+        f"worst error {history_worst[trained].max():.0f} K"
+        if trained.any()
+        else f"worst error {history_worst.max():.0f} K"
+    )
+    if excluded.any():
+        worst_label += ", over the trained steps"
     history_axis.set_title(
         f"{depth_label}: error and peak temperature over the whole plane at every "
-        f"stored time (worst error {history_worst.max():.0f} K)",
+        f"stored time ({worst_label})",
         fontsize=10,
     )
     # Below the axes rather than inside it: four curves on two scales leave no
@@ -366,7 +425,7 @@ def parse_args() -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--model", default="gpidon", choices=available_models(), help="which model to load"
+        "--model", default="gpidon", choices=available(), help="which model to load"
     )
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
@@ -402,6 +461,15 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="save path; a bare filename or omitting this lands under figures/",
     )
+    parser.add_argument(
+        "--trained-from",
+        type=float,
+        default=None,
+        metavar="T",
+        help="the earliest time the run was fitted on (--exclude moves it forward). "
+        "Steps before it are shaded and kept off the error axis, since the model "
+        "extrapolates there rather than errs",
+    )
     parser.add_argument("--device", type=str, default=None)
     return parser.parse_args()
 
@@ -429,6 +497,7 @@ def main() -> None:
         args.fit_window * MM if args.gaussian else None,
         ambient=args.ambient,
         beam_radius=args.beam_radius * MM,
+        trained_from=args.trained_from,
     )
 
     out = resolve_figure_path(

@@ -133,6 +133,13 @@ def _scanline(
 
     grid = find_grid(run.dir, power)
     agent = build_agent(model_name, entry.checkpoint, device=device)
+
+    # --exclude contracts the domain along with the data, so everything before the
+    # first kept step is outside the range the network was normalised over. The
+    # figure marks it rather than letting an extrapolation set the error scale.
+    excluded = int(getattr(args, "exclude", 0) or 0)
+    trained_from = float(run.t[excluded]) if excluded else None
+
     figure = scanline.draw(
         grid,
         agent,
@@ -140,6 +147,7 @@ def _scanline(
         list(args.figure_times),
         5.0 * MM,  # the scan line runs down the middle of the plate
         None,  # top surface, where the laser deposits and the peak lives
+        trained_from=trained_from,
     )
     out = entry.figures / "scanline.png"
     figure.savefig(out, dpi=140)
