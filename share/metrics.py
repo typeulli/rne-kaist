@@ -22,8 +22,27 @@ from __future__ import annotations
 import numpy as np
 
 
-def score(pred: np.ndarray, truth: np.ndarray) -> dict:
-    """Field errors in Kelvin. Both arrays are ``(nt, ...)`` of ``dT``."""
+def score(
+    pred: np.ndarray,
+    truth: np.ndarray,
+    *,
+    exclude_t0: bool = False,
+    exclude_first_snapshots: int = 0,
+) -> dict:
+    """Field errors in Kelvin. Both arrays are ``(nt, ...)`` of ``dT``.
+
+    ``exclude_first_snapshots`` removes that many leading snapshots from every
+    aggregate. ``exclude_t0`` remains as the one-snapshot compatibility spelling.
+    """
+    count = max(int(exclude_t0), exclude_first_snapshots)
+    if count < 0:
+        raise ValueError(f"snapshot count must be non-negative, got {count}")
+    if count:
+        if truth.shape[0] <= count:
+            raise ValueError(
+                f"cannot exclude {count} snapshots from a {truth.shape[0]}-snapshot field"
+            )
+        pred, truth = pred[count:], truth[count:]
     nt = truth.shape[0]
     err = pred - truth
     peak = truth.reshape(nt, -1).max(1)

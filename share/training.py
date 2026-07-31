@@ -200,7 +200,13 @@ def run(
         if iteration % args.log_every == 0 or iteration == args.iterations:
             if validation:
                 model.eval()
-                score = metrics.score(field(), truth)
+                score = metrics.score(
+                    field(),
+                    truth,
+                    exclude_first_snapshots=getattr(
+                        args, "excluded_snapshots", int(args.exclude_t0)
+                    ),
+                )
                 for name, value in score.items():
                     tracker.add_scalar(f"val/{name}", value, iteration)
                 tracker.add_scalar("val/select", select(score), iteration)

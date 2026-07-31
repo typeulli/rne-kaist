@@ -82,6 +82,29 @@ def base_parser(name: str, doc: str) -> argparse.ArgumentParser:
     ap.add_argument("--no-progress", action="store_true")
     ap.add_argument("--times", type=float, nargs="+", default=None,
                     help="snapshots to cut through in the figures; default: three spread over the run")
+    exclusion = ap.add_mutually_exclusive_group()
+    exclusion.add_argument(
+        "--exclude-t0",
+        action="store_true",
+        help="exclude the t=0 snapshot from labelled training data and aggregate scores; "
+             "PINN initial-condition losses remain enabled",
+    )
+    exclusion.add_argument(
+        "--exclude-first-snapshots",
+        type=int,
+        default=0,
+        metavar="N",
+        help="exclude the first N snapshots from labelled training data and aggregate "
+             "scores; PINN initial-condition losses remain enabled",
+    )
+    ap.add_argument(
+        "--ambient-pad-y-to-index",
+        type=int,
+        default=None,
+        metavar="INDEX",
+        help="extend the labelled y grid through INDEX using ambient-temperature "
+             "targets; the original grid starts at index 0",
+    )
     ap.add_argument("--tag", type=str, default=None, help="suffix on the archive entry")
     ap.add_argument("--lock", action="store_true")
     temporal.add_args(ap)
@@ -132,12 +155,46 @@ class Setup:
         self.generator = torch.Generator(device=self.device).manual_seed(a.seed)
 
         self.run = load_run(a.run)
+        excluded_snapshots = max(int(a.exclude_t0), a.exclude_first_snapshots)
+        if excluded_snapshots < 0:
+            raise ValueError(
+                f"--exclude-first-snapshots must be non-negative, got "
+                f"{a.exclude_first_snapshots}"
+            )
+        if excluded_snapshots >= len(self.run.t):
+            raise ValueError(
+                f"cannot exclude {excluded_snapshots} of {len(self.run.t)} snapshots"
+            )
+        a.excluded_snapshots = excluded_snapshots
         self.corpus = SimulationDataset.from_dir(
             self.run.dir, device=self.device, dtype=self.dtype
         )
+        if a.ambient_pad_y_to_index is not None:
+            before = len(self.corpus)
+            original_y = torch.unique(self.corpus.coords[:, 1], sorted=True)
+            self.corpus = self.corpus.with_ambient_y_padding(
+                a.ambient_pad_y_to_index, AMBIENT
+            )
+            padded_y = torch.unique(self.corpus.coords[:, 1], sorted=True)
+            a.ambient_pad_y_from_index = int(original_y.numel())
+            a.ambient_pad_y_max_m = float(padded_y[-1])
+            a.ambient_pad_temperature = AMBIENT
+            print(
+                f"[padding] added {len(self.corpus) - before:,} ambient-labelled rows "
+                f"at y indices {original_y.numel()}..{padded_y.numel() - 1} "
+                f"(y <= {float(padded_y[-1]) / MM:g} mm)"
+            )
         self.validation = train_power is None
         if self.validation:
             self.train, self.held = self.corpus.split_by_power(a.holdout)
+            if a.excluded_snapshots:
+                before = len(self.train)
+                self.train = self.train.excluding_initial_snapshots(a.excluded_snapshots)
+                times = ", ".join(f"{float(t):g}" for t in self.run.t[:a.excluded_snapshots])
+                print(
+                    f"[temporal] excluded {before - len(self.train):,} labelled rows "
+                    f"at t = {{{times}}}"
+                )
             self.training_power = None
             self.rise = self.corpus.temperature_rise(AMBIENT)
             self.truth = self.run.dT(self.run.index_of(a.holdout))
@@ -151,6 +208,14 @@ class Setup:
             _, self.train = self.corpus.split_by_power(train_power)
             self.held = None
             self.training_power = float(train_power)
+            if a.excluded_snapshots:
+                before = len(self.train)
+                self.train = self.train.excluding_initial_snapshots(a.excluded_snapshots)
+                times = ", ".join(f"{float(t):g}" for t in self.run.t[:a.excluded_snapshots])
+                print(
+                    f"[temporal] excluded {before - len(self.train):,} labelled rows "
+                    f"at t = {{{times}}}"
+                )
             self.rise = self.train.temperature_rise(AMBIENT)
             self.truth = self.run.dT(self.run.index_of(train_power))
             a.training_power = self.training_power
@@ -201,7 +266,9 @@ def finish(
     if training_power is not None:
         power = int(training_power)
         mine = predict(training_power)
-        score = metrics.score(mine, truth)
+        score = metrics.score(
+            mine, truth, exclude_first_snapshots=a.excluded_snapshots
+        )
         print(f"\ntraining power {power} W")
         print(
             f"RMSE={score['rmse']:.3f}K  Linf={score['linf']:.1f}K  "
@@ -215,7 +282,7 @@ def finish(
         ]
         plotting.planes(truth, mine, run, power, entry.figures / "field.png", name)
         plotting.scanline(truth, mine, run, power, want, entry.figures / "scanline.png", name)
-        figures.publish(entry.dir)
+        figures.publish(entry.dir, model=name)
 
         archiving.finalise(
             entry,
@@ -234,7 +301,11 @@ def finish(
 
     scores = {}
     for i, p in enumerate(run.powers):
-        scores[int(p)] = metrics.score(predict(float(p)), run.dT(i))
+        scores[int(p)] = metrics.score(
+            predict(float(p)),
+            run.dT(i),
+            exclude_first_snapshots=a.excluded_snapshots,
+        )
 
     print(f"\n{'P':>6} {'RMSE':>9} {'Linf':>8} {'peak':>9}")
     print("-" * 36)
@@ -247,7 +318,7 @@ def finish(
     want = a.times or [float(run.t[len(run.t) // 4]), float(run.t[len(run.t) // 2]), float(run.t[-1])]
     plotting.planes(truth, mine, run, power, entry.figures / "field.png", name)
     plotting.scanline(truth, mine, run, power, want, entry.figures / "scanline.png", name)
-    figures.publish(entry.dir)  # mirror them into the flat gallery, keyed by this run
+    figures.publish(entry.dir, model=name)
 
     archiving.finalise(
         entry, run,

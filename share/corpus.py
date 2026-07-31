@@ -337,6 +337,101 @@ class SimulationDataset(Dataset):
             self.coords[index], self.power[index], self.temperature[index]
         )
 
+    def excluding_time(
+        self, value: float = 0.0, tolerance: float = 1e-12
+    ) -> "SimulationDataset":
+        """Return the rows whose time coordinate is not ``value``.
+
+        This is intended for temporal ablations of the labelled data. Physics-informed
+        models may still enforce their initial condition separately at ``t = 0``.
+        """
+        keep = (self.coords[:, 3] - value).abs() > tolerance
+        if not keep.any():
+            raise ValueError(f"excluding t = {value:g} leaves no labelled rows")
+        index = torch.arange(len(self), device=self.coords.device)
+        return self.subset(index[keep])
+
+    def excluding_initial_snapshots(
+        self, count: int, tolerance: float = 1e-12
+    ) -> "SimulationDataset":
+        """Return the rows after the first ``count`` distinct time coordinates."""
+        if count < 0:
+            raise ValueError(f"snapshot count must be non-negative, got {count}")
+        if count == 0:
+            return self
+
+        times = torch.unique(self.coords[:, 3], sorted=True)
+        if count >= times.numel():
+            raise ValueError(
+                f"excluding {count} initial snapshots leaves no labelled rows "
+                f"(dataset has {times.numel()})"
+            )
+        keep = self.coords[:, 3] > times[count - 1] + tolerance
+        index = torch.arange(len(self), device=self.coords.device)
+        return self.subset(index[keep])
+
+    def with_ambient_y_padding(
+        self, last_index: int, ambient: float
+    ) -> "SimulationDataset":
+        """Extend the y grid through ``last_index`` with ambient-labelled layers.
+
+        Existing y coordinates are interpreted as indices ``0 .. ny - 1``. New
+        layers preserve the measured grid spacing and duplicate every combination
+        of ``(x, z, t, P)`` present on the current upper-y face, replacing only y
+        and temperature.
+        """
+        if last_index < 0:
+            raise ValueError(f"last y index must be non-negative, got {last_index}")
+
+        y = torch.unique(self.coords[:, 1], sorted=True)
+        if y.numel() < 2:
+            raise ValueError("ambient y padding needs at least two existing y coordinates")
+        current_last = y.numel() - 1
+        if last_index < current_last:
+            raise ValueError(
+                f"cannot pad through y index {last_index}; data already reaches "
+                f"index {current_last}"
+            )
+        count = last_index - current_last
+        if count == 0:
+            return self
+
+        differences = y[1:] - y[:-1]
+        step = differences[0]
+        if not torch.allclose(
+            differences,
+            step.expand_as(differences),
+            rtol=1e-5,
+            atol=1e-9,
+        ):
+            raise ValueError("ambient y padding requires a uniformly spaced y grid")
+
+        edge = self.coords[:, 1] == y[-1]
+        edge_count = int(edge.sum())
+        if edge_count == 0:
+            raise ValueError("could not find rows on the upper-y face")
+
+        padded_coords = self.coords[edge].repeat((count, 1))
+        padded_y = y[-1] + step * torch.arange(
+            1,
+            count + 1,
+            device=self.coords.device,
+            dtype=self.coords.dtype,
+        )
+        padded_coords[:, 1] = padded_y.repeat_interleave(edge_count)
+        padded_power = self.power[edge].repeat((count, 1))
+        padded_temperature = torch.full(
+            (count * edge_count, 1),
+            ambient,
+            device=self.temperature.device,
+            dtype=self.temperature.dtype,
+        )
+        return SimulationDataset(
+            torch.cat((self.coords, padded_coords)),
+            torch.cat((self.power, padded_power)),
+            torch.cat((self.temperature, padded_temperature)),
+        )
+
     def split_by_power(
         self, holdout: float, tolerance: float = 1e-9
     ) -> tuple["SimulationDataset", "SimulationDataset"]:

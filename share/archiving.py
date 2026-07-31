@@ -7,7 +7,7 @@ Here a run opens its archive entry *before* it starts and writes into it directl
 There is nothing to sweep, nothing to collide over, and TensorBoard can point at
 ``archive/`` and see every run at once.
 
-An entry is named ``<model>_<stamp>_<minP>_<maxP>_<spacing>[-<tag>]`` and holds:
+An entry is named ``<stamp>_<model>_<minP>_<maxP>_<spacing>[-<tag>]`` and holds:
 
     checkpoint.pt      whatever the model chose to save
     train.log          stdout of the run
@@ -74,7 +74,7 @@ class Entry:
 
 def _name(model: str, run, tag: str | None, stamp: str) -> str:
     lo, hi = int(run.powers.min()), int(run.powers.max())
-    base = f"{model}_{stamp}_{lo}_{hi}_{run.spacing:g}"
+    base = f"{stamp}_{model}_{lo}_{hi}_{run.spacing:g}"
     return f"{base}-{tag}" if tag else base
 
 

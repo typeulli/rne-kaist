@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         _render_contract(a.model, a.entry, a.times, a.gaussian, a.power, a.device)
 
-    figures.publish(a.entry)  # keep the flat gallery current, same as a training run does
+    figures.publish(a.entry, model=a.model)
 
 
 if __name__ == "__main__":
