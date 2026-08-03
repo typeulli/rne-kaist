@@ -171,6 +171,23 @@ The figures were drawn from each entry's `checkpoint.pt` with the current
 entry still has the older panel, with error curves on the left axis and the temperatures
 on a twin. The entries are records and are left as they were written.
 
+## All three on one axis
+
+`peak-comparison/peak_<condition>.png` puts the bottom panel of all three models on a
+single set of axes, one file per condition, with the solver drawn once as the reference it
+is. Six figures, and they are the fastest way to see the argument above:
+
+`peak_seed42.png` -- the three sit within ±20 K of the solver and cross it repeatedly. No
+shared shape.
+
+`peak_seed42-pady60.png` -- the same three, padded. `cgmlp` runs 40 to 60 K high for the
+entire scan, `cmlp` swings 1552 → 1679 → 1614 → 1678, and `cpimlp` sits 30 to 60 K low.
+The vertical spread roughly triples and none of it is toward the solver.
+
+The curves are read out of the training logs, not recomputed -- the history block each run
+printed while `share/scanline.py` drew its figure. They are the same numbers as the
+per-model figures, plotted together.
+
 ## What this cannot tell you
 
 **One seed per cell, and the padding claim needs more than that.** Arguing *no* trend from
