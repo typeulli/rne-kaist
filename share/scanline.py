@@ -186,6 +186,47 @@ def line_coords(
     return grid.x, coords, grid.temperature[time_index, layer, row, :], actual
 
 
+def trained_cuts(
+    grid: Grid, times: list[float], trained_from: float | None
+) -> list[float]:
+    """The requested cut times, moved forward off any step the run never saw.
+
+    ``--exclude`` drops leading steps and contracts the domain with them, so a
+    snapshot cut before ``trained_from`` is the network extrapolating, not fitting.
+    Spending a row of the figure on that answers a question nobody asked: the
+    default cuts land at 0.4 / 1.6 / 2.4 s, and a run excluding two steps starts at
+    0.8, so the top row would show an extrapolation where every other run shows a
+    fit -- and the three would not be comparable down the column.
+
+    Each moved time lands on the earliest stored step at or after ``trained_from``,
+    then on the next one along if that is already taken, so three requested cuts
+    stay three distinct rows.
+    """
+    if trained_from is None:
+        return list(times)
+
+    stored = [float(t) for t in grid.t]
+    available = [t for t in stored if t >= trained_from - 1e-9]
+    if not available:
+        return list(times)
+
+    moved: list[float] = []
+    for time in times:
+        snapped = min(stored, key=lambda candidate: abs(candidate - time))
+        if snapped >= trained_from - 1e-9:
+            moved.append(time)
+            continue
+        # The earliest trained step that this figure is not already cutting at.
+        taken = {min(stored, key=lambda c: abs(c - t)) for t in moved}
+        replacement = next((t for t in available if t not in taken), available[0])
+        print(
+            f"  [cut] t = {snapped:.2f}s was excluded from training; "
+            f"cutting at {replacement:.2f}s instead"
+        )
+        moved.append(replacement)
+    return moved
+
+
 def draw(
     grid: Grid,
     agent: BaseAgent,
@@ -213,6 +254,8 @@ def draw(
     ``config`` is the run's ``config.json``, and becomes the settings line of the
     header. Without it the header still names the model; see :mod:`share.caption`.
     """
+    times = trained_cuts(grid, times, trained_from)
+
     # GridSpec rather than plt.subplots: the history row spans both columns and is
     # plotted against time, so it cannot share the x axis the rows above use.
     figure = plt.figure(figsize=(12, 3.1 * len(times) + 2.7), constrained_layout=True)

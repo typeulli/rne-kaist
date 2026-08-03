@@ -160,8 +160,11 @@ steps, the shaded span, the network is outside the domain it was normalised over
 to do anything: the `no-t0-t0p4` runs predict 1693 K where the plate is at 298 K. Both
 exits are annotated on the plot rather than left as a curve that appears to stop.
 
-The top-row title carries the same mark: a snapshot that fell inside the excluded span is
-titled in the prediction colour and labelled `-- excluded from training`.
+The three snapshots follow the same rule. The default cuts land at 0.4 / 1.6 / 2.4 s, so
+the `no-t0-t0p4` runs -- trained from 0.8 s -- would spend their top row on an
+extrapolation while every other run shows a fit, and the column would not be comparable.
+Those runs cut at 0.8 / 1.6 / 2.4 s instead. A snapshot that does land inside an excluded
+span is titled in the prediction colour and labelled `-- excluded from training`.
 
 The figures were drawn from each entry's `checkpoint.pt` with the current
 `share/scanline.py`, not copied out of the entry -- the `scanline.png` sealed inside each
