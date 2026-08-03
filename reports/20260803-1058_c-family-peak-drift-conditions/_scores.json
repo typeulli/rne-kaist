@@ -1,0 +1,128 @@
+[
+  {
+    "model": "cmlp",
+    "condition": "seed42",
+    "val_rmse": 12.905237134071369,
+    "best_step": 20000,
+    "entry": "20260803-100902_cmlp_100_250_0.25-seed42"
+  },
+  {
+    "model": "cmlp",
+    "condition": "seed42-no-t0",
+    "val_rmse": 13.819471430256751,
+    "best_step": 18000,
+    "entry": "20260803-100938_cmlp_100_250_0.25-seed42-no-t0"
+  },
+  {
+    "model": "cmlp",
+    "condition": "seed42-no-t0-t0p4",
+    "val_rmse": 14.23138492532694,
+    "best_step": 19000,
+    "entry": "20260803-101015_cmlp_100_250_0.25-seed42-no-t0-t0p4"
+  },
+  {
+    "model": "cmlp",
+    "condition": "seed42-pady60",
+    "val_rmse": 12.998832120354184,
+    "best_step": 19000,
+    "entry": "20260803-101050_cmlp_100_250_0.25-seed42-pady60"
+  },
+  {
+    "model": "cmlp",
+    "condition": "seed42-pady60-no-t0",
+    "val_rmse": 13.783029956260963,
+    "best_step": 19000,
+    "entry": "20260803-101127_cmlp_100_250_0.25-seed42-pady60-no-t0"
+  },
+  {
+    "model": "cmlp",
+    "condition": "seed42-pady60-no-t0-t0p4",
+    "val_rmse": 14.417941517849433,
+    "best_step": 20000,
+    "entry": "20260803-101203_cmlp_100_250_0.25-seed42-pady60-no-t0-t0p4"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42",
+    "val_rmse": 12.895567424796761,
+    "best_step": 20000,
+    "entry": "20260803-101428_cgmlp_100_250_0.25-seed42"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42-no-t0",
+    "val_rmse": 13.834267850650802,
+    "best_step": 20000,
+    "entry": "20260803-101509_cgmlp_100_250_0.25-seed42-no-t0"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42-no-t0-t0p4",
+    "val_rmse": 14.240310668689366,
+    "best_step": 19000,
+    "entry": "20260803-101551_cgmlp_100_250_0.25-seed42-no-t0-t0p4"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42-pady60",
+    "val_rmse": 12.916064922849749,
+    "best_step": 19000,
+    "entry": "20260803-101632_cgmlp_100_250_0.25-seed42-pady60"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42-pady60-no-t0",
+    "val_rmse": 13.77895354836931,
+    "best_step": 19000,
+    "entry": "20260803-101714_cgmlp_100_250_0.25-seed42-pady60-no-t0"
+  },
+  {
+    "model": "cgmlp",
+    "condition": "seed42-pady60-no-t0-t0p4",
+    "val_rmse": 14.390035650817328,
+    "best_step": 20000,
+    "entry": "20260803-101756_cgmlp_100_250_0.25-seed42-pady60-no-t0-t0p4"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42",
+    "val_rmse": 12.911758578415721,
+    "best_step": 19000,
+    "entry": "20260803-101837_cpimlp_100_250_0.25-seed42"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42-no-t0",
+    "val_rmse": 13.816791038117191,
+    "best_step": 17500,
+    "entry": "20260803-102519_cpimlp_100_250_0.25-seed42-no-t0"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42-no-t0-t0p4",
+    "val_rmse": 14.19706845036625,
+    "best_step": 19250,
+    "entry": "20260803-103201_cpimlp_100_250_0.25-seed42-no-t0-t0p4"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42-pady60",
+    "val_rmse": 13.0093810159533,
+    "best_step": 19750,
+    "entry": "20260803-103842_cpimlp_100_250_0.25-seed42-pady60"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42-pady60-no-t0",
+    "val_rmse": 13.78213601649132,
+    "best_step": 18750,
+    "entry": "20260803-104524_cpimlp_100_250_0.25-seed42-pady60-no-t0"
+  },
+  {
+    "model": "cpimlp",
+    "condition": "seed42-pady60-no-t0-t0p4",
+    "val_rmse": 14.413045965705368,
+    "best_step": 18250,
+    "entry": "20260803-105204_cpimlp_100_250_0.25-seed42-pady60-no-t0-t0p4"
+  }
+]
