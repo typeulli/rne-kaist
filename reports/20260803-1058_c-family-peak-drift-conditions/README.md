@@ -142,7 +142,13 @@ one outlier; noted, not explained.
 
 Each PNG is a scan line at 175 W: three snapshots through the melt pool, the prediction
 against the solver on the left and the residual beside it, and a bottom panel tracking the
-**peak temperature on the whole plane** -- solver and model -- at every stored step.
+**peak temperature on the whole plane** -- solver and model -- at every stored step, with
+each point's value written beside it.
+
+**Every figure carries its own settings in the top-left corner** -- the model, the tag the
+run was filed under, and the line that separates it from the other five: seed, exclusions,
+padding, width, optimiser, iteration budget, validation split. Nothing in this folder has
+to be identified by its filename.
 
 That bottom panel is the one to read for this report. The tables above are summaries of it.
 

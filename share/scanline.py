@@ -38,6 +38,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
+from share import caption
 from share.agent import BaseAgent
 from share.corpus import MM, DEFAULT_DATA_DIR, Grid, find_grid
 from share.registry import available, build_agent
@@ -196,6 +197,7 @@ def draw(
     ambient: float = AMBIENT_TEMPERATURE,
     beam_radius: float = BEAM_RADIUS * MM,
     trained_from: float | None = None,
+    config: dict | None = None,
 ) -> Figure:
     """Render one profile/error row per time, plus the surface-error history below.
 
@@ -207,6 +209,9 @@ def draw(
     unmarked it takes the whole error axis with it and buries the region the run is
     actually answerable for. Pass it and the untrained span is shaded, labelled, and
     kept off the axis limits.
+
+    ``config`` is the run's ``config.json``, and becomes the settings line of the
+    header. Without it the header still names the model; see :mod:`share.caption`.
     """
     # GridSpec rather than plt.subplots: the history row spans both columns and is
     # plotted against time, so it cannot share the x axis the rows above use.
@@ -407,6 +412,36 @@ def draw(
             bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 1.5},
         )
 
+    # The value at every marker, written out. The curves answer "does it drift";
+    # the numbers answer "by how much, here", which is the question that gets asked
+    # next and otherwise gets answered by measuring against the gridlines.
+    # Each label sits on the far side of its own point from the other curve, so the
+    # pair never writes over itself when the two cross.
+    span = (high - low) + 2.0 * pad
+    for index, time in enumerate(history_t):
+        above = peak_prediction[index] >= peak_truth[index]
+        for value, colour, on_top in (
+            (peak_truth[index], TRUTH_COLOUR, not above),
+            (peak_prediction[index], PREDICTION_COLOUR, above),
+        ):
+            if not (low - pad <= value <= high + pad):  # off the frame, and noted there
+                continue
+            # A point near the edge of the frame has no room on its outer side, so
+            # the label goes inward even if that is the side the other curve is on.
+            if on_top and (high + pad) - value < 0.15 * span:
+                on_top = False
+            elif not on_top and value - (low - pad) < 0.15 * span:
+                on_top = True
+            history_axis.annotate(
+                f"{value:.0f}",
+                (time, value),
+                textcoords="offset points",
+                xytext=(0, 7 if on_top else -13),
+                ha="center",
+                fontsize=6.5,
+                color=colour,
+            )
+
     history_axis.set_xlabel("t [s]")
     history_axis.set_ylabel("peak T on the plane [K]")
     history_axis.set_title(
@@ -426,9 +461,11 @@ def draw(
     )
     history_axis.grid(alpha=0.25, linewidth=0.6)
     history_axis.spines[["top", "right"]].set_visible(False)
-    figure.suptitle(
-        f"P = {grid.power:.0f} W,  y = {placement['y'] / MM:.2f} mm ({depth_label})",
-        fontsize=13,
+    caption.stamp(
+        figure,
+        model_name,
+        config,
+        subject=f"P = {grid.power:.0f} W   y = {placement['y'] / MM:.2f} mm ({depth_label})",
     )
     return figure
 
@@ -511,6 +548,10 @@ def main() -> None:
         ambient=args.ambient,
         beam_radius=args.beam_radius * MM,
         trained_from=args.trained_from,
+        # The checkpoint sits in its archive entry, and the entry's config.json is
+        # what the run was actually launched with -- so a figure re-rendered here
+        # carries the same settings line as the one drawn at training time.
+        config=caption.find(args.checkpoint),
     )
 
     out = resolve_figure_path(

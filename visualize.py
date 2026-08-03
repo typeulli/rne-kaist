@@ -78,9 +78,11 @@ def _render_contract(model: str, entry: Path, times, gaussian, power, device) ->
     ]
 
     entry.joinpath("figures").mkdir(exist_ok=True)
-    plotting.planes(truth, mine, run, int(holdout), entry / "figures" / "field.png", model)
+    plotting.planes(truth, mine, run, int(holdout), entry / "figures" / "field.png", model,
+                    config=config)
     plotting.scanline(truth, mine, run, int(holdout), want,
-                      entry / "figures" / "scanline.png", model, gaussian=gaussian)
+                      entry / "figures" / "scanline.png", model, gaussian=gaussian,
+                      config=config)
     print(f"[figures] {entry / 'figures'}")
 
 

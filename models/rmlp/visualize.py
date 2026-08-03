@@ -22,7 +22,7 @@ import torch
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from share import plotting
+from share import caption, plotting
 from share.grid import load_run
 from share.spectral import npz_name
 
@@ -66,15 +66,20 @@ def render(model, run, test_p: int, figdir: Path, times, npz=None):
     truth = run.dT(test_p)
     mine = predict(model, run, power).astype(np.float64)
 
-    plotting.planes(truth, mine, run, power, figdir / "field.png", "rmlp")
-    plotting.scanline(truth, mine, run, power, times, figdir / "scanline.png", "rmlp")
+    # figdir is <entry>/figures, so its parent is the entry that holds config.json.
+    config = caption.find(figdir.parent)
+    plotting.planes(truth, mine, run, power, figdir / "field.png", "rmlp",
+                    config=config)
+    plotting.scanline(truth, mine, run, power, times, figdir / "scanline.png",
+                      "rmlp", config=config)
 
     if npz is not None:
         # read this model's own field on the modes the spectral dataset kept
         mx, my = npz["mx"], npz["my"]
         C = np.fft.rfftn(mine, axes=(1, 2), norm="ortho")
         mine_c = C[:, mx, :, :][:, :, my, :]
-        plotting.signal(npz["coef"][test_p], mine_c, mx, power, figdir / "signal.png")
+        plotting.signal(npz["coef"][test_p], mine_c, mx, power,
+                        figdir / "signal.png", label="rmlp", config=config)
     return truth, mine
 
 

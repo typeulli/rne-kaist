@@ -148,6 +148,9 @@ def _scanline(
         5.0 * MM,  # the scan line runs down the middle of the plate
         None,  # top surface, where the laser deposits and the peak lives
         trained_from=trained_from,
+        # config.json is not written until finalise, so the header is built from the
+        # arguments directly. Same keys, same line.
+        config=vars(args),
     )
     out = entry.figures / "scanline.png"
     figure.savefig(out, dpi=140)

@@ -21,7 +21,7 @@ import torch
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from share import plotting, spectral
+from share import caption, plotting, spectral
 from share.grid import load_run
 
 from .model import FourierMLP
@@ -68,11 +68,15 @@ def render(model, ds, run, test_p: int, figdir: Path, times, derotate: bool, vel
     Lx = run.shape[1] * run.spacing
     nyquist = 0.5 / (run.snap_dt * vel / Lx)
 
-    plotting.planes(truth, mine, run, power, figdir / "field.png", "fmlp")
+    # figdir is <entry>/figures, so its parent is the entry that holds config.json.
+    config = caption.find(figdir.parent)
+    plotting.planes(truth, mine, run, power, figdir / "field.png", "fmlp",
+                    config=config)
     plotting.scanline(truth, mine, run, power, times, figdir / "scanline.png",
-                      "fmlp", floor=floor)
+                      "fmlp", floor=floor, config=config)
     plotting.signal(coef[test_p], pred[test_p], ds.mx, power,
-                    figdir / "signal.png", nyquist=nyquist)
+                    figdir / "signal.png", nyquist=nyquist, label="fmlp",
+                    config=config)
     return truth, floor, mine
 
 

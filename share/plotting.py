@@ -29,6 +29,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from share import caption
+
 FIELD_CMAP = "inferno"  # sequential: temperature is a magnitude
 ERROR_CMAP = "RdBu_r"  # diverging about zero: blue under-predicts, red over
 SPECTRUM_CMAP = "viridis"  # sequential, and distinct from the temperature ramp
@@ -70,7 +72,10 @@ def _gaussian_fit(coord: np.ndarray, rise: np.ndarray, window: float) -> dict | 
     return {"amplitude": float(amplitude), "centre": float(centre), "width": abs(float(width))}
 
 
-def planes(truth, pred, run, power, out: Path, label: str = "model", snap: int = -1) -> None:
+def planes(
+    truth, pred, run, power, out: Path, label: str = "model", snap: int = -1,
+    config: dict | None = None,
+) -> None:
     """The scanned face and the depth section, at one snapshot: truth, model, error."""
     x, y, z = run.x, run.y, run.z
     iy = len(y) // 2  # the scan line runs down the middle of the plate
@@ -102,14 +107,14 @@ def planes(truth, pred, run, power, out: Path, label: str = "model", snap: int =
             ax.set_ylabel(ylab, fontsize=8)
             ax.tick_params(labelsize=8)
 
-    fig.suptitle(f"{power} W  --  t = {run.t[snap]:.1f} s", fontsize=11)
+    caption.stamp(fig, label, config, subject=f"P = {power} W   t = {run.t[snap]:.1f} s")
     fig.savefig(out, dpi=150)
     plt.close(fig)
 
 
 def scanline(
     truth, pred, run, power, want, out: Path, label: str = "model", floor=None,
-    gaussian: float | None = None,
+    gaussian: float | None = None, config: dict | None = None,
 ) -> None:
     """Two cuts through the beam, each with its signed error beside it.
 
@@ -191,12 +196,15 @@ def scanline(
                 ax.grid(alpha=0.2)
                 ax.set_axisbelow(True)
 
-    fig.suptitle(f"{power} W  --  never trained on", fontsize=11)
+    caption.stamp(fig, label, config, subject=f"P = {power} W")
     fig.savefig(out, dpi=150)
     plt.close(fig)
 
 
-def signal(true_c, pred_c, mx, power, out: Path, nyquist: float | None = None) -> None:
+def signal(
+    true_c, pred_c, mx, power, out: Path, nyquist: float | None = None,
+    label: str = "model", config: dict | None = None,
+) -> None:
     """The Fourier coefficients themselves: which modes the model got, and which it lost.
 
     ``nyquist`` marks where the *raw* coefficient time series becomes aliased: a
@@ -266,6 +274,9 @@ def signal(true_c, pred_c, mx, power, out: Path, nyquist: float | None = None) -
     for ax in (ax0, ax1, ax2):
         ax.grid(alpha=0.2)
         ax.set_axisbelow(True)
-    fig.suptitle(f"{power} W  --  coefficients at the last snapshot", fontsize=11)
+    caption.stamp(
+        fig, label, config,
+        subject=f"P = {power} W   Fourier coefficients at the last snapshot",
+    )
     fig.savefig(out, dpi=150)
     plt.close(fig)
