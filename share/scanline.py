@@ -6,12 +6,14 @@ pool's peak height and width can be read off directly rather than inferred from
 a colour. One row per requested time: the profile on the left, the signed error
 on the right.
 
-Beneath them one panel scores the *whole* plane -- not just the line -- at every
-time step the solver stored. Three cuts at three instants cannot say whether the
-worst error sits off-axis, or lands between the times that happened to be
-plotted; this does, and the vertical rules mark which instants the rows above
-cut. The plane's peak temperature, solver and model, is overlaid on a second axis
-so the error can be read against the quantity it is an error in.
+Beneath them one panel tracks the peak temperature on the *whole* plane -- not
+just the line -- at every time step the solver stored, solver against model.
+Three cuts at three instants cannot say whether the model's peak drifts as the
+laser crosses the plate, or whether it holds at the instants that happened to be
+plotted and wanders between them; this does, and the vertical rules mark which
+instants the rows above cut. The errors behind it are printed to the console
+rather than drawn: they live on a scale two orders below the temperatures, and
+carrying both in one panel cost the comparison the panel is for.
 
 The default ``--y 5.0`` is the scan line and the default depth is the top
 surface, which is where the laser deposits its energy and where the peak lives.
@@ -316,45 +318,67 @@ def draw(
             f"   peak {truth_peak:7.1f} -> {model_peak:7.1f} K ({model_peak - truth_peak:+.1f})"
         )
 
-    # Two scales in one panel: the error is tens of K, the temperature is
-    # hundreds. Errors keep the left axis, temperatures take the right, and the
-    # legend is merged so the pairing stays readable.
-    temperature_axis = history_axis.twinx()
-    error_lines = [
+    # One quantity, one axis. This panel used to carry the error curves as well, on
+    # a left axis with the temperatures pushed onto a twin -- but what it exists to
+    # answer is whether the model's peak tracks the solver's over the scan, and two
+    # curves on a second scale crossing through them is the wrong way to ask that.
+    # The errors are still printed above and still drawn per instant in the rows.
+    # Solid is the solver and dashed the model, the same pairing the rows use.
+    peak_lines = [
         history_axis.plot(
-            history_t, history_worst, color=PREDICTION_COLOUR, linewidth=1.8,
-            marker="o", markersize=4, label="max |error|",
+            history_t, peak_truth, color=TRUTH_COLOUR, linewidth=1.8,
+            marker="o", markersize=4, label="simulation",
         )[0],
         history_axis.plot(
-            history_t, history_rmse, color=INK_SECONDARY, linewidth=1.4,
-            linestyle="--", marker="s", markersize=3, label="RMSE",
-        )[0],
-    ]
-    # Solid is the solver and dashed the model, the same pairing the rows above
-    # use, so line style carries it and colour is never the only cue.
-    temperature_lines = [
-        temperature_axis.plot(
-            history_t, peak_truth, color=TRUTH_COLOUR, linewidth=1.5,
-            label="peak T, simulation",
-        )[0],
-        temperature_axis.plot(
-            history_t, peak_prediction, color=TRUTH_COLOUR, linewidth=1.5,
-            linestyle="--", label=f"peak T, {model_name}",
+            history_t, peak_prediction, color=PREDICTION_COLOUR, linewidth=1.8,
+            linestyle="--", marker="s", markersize=3.5, label=model_name,
         )[0],
     ]
     # Tie the curves back to the rows above: these are the instants they cut.
     for time in times:
         nearest = float(history_t[int(np.argmin(np.abs(history_t - time)))])
-        history_axis.axvline(nearest, color=TRUTH_COLOUR, linewidth=0.9, alpha=0.45)
+        history_axis.axvline(nearest, color=INK_SECONDARY, linewidth=0.9, alpha=0.35)
 
-    # Mark the steps --exclude dropped, and keep them off the axis limits. They sit
-    # outside the normalised domain, so what the network does there is unbounded and
-    # says nothing about the fit; scaled in, a single 1400 K extrapolation flattens
-    # every real error into the x axis.
     trained = np.ones_like(history_t, dtype=bool)
     if trained_from is not None:
         trained = history_t >= trained_from - 1e-9
     excluded = ~trained
+
+    # Scale to the steps that have a melt pool in them and were trained on, which
+    # is where the two curves can disagree about anything. The other steps are
+    # plotted in full and simply leave the frame:
+    #
+    #   t = 0 is the plate before the laser reaches it, uniformly ambient. Scaled
+    #   in, that one point stretches the axis over 1400 K and presses the pool --
+    #   where the curves differ by tens of K -- into a single line.
+    #
+    #   Steps before ``trained_from`` are outside the domain the network was
+    #   normalised over, so it is free to do anything there and does: a run
+    #   excluding two steps predicts 1693 K where the plate is at 298 K.
+    heated = peak_truth > ambient + 50.0
+    focus = heated & trained
+    if int(focus.sum()) < 2:
+        focus = trained
+    visible = np.concatenate([peak_truth[focus], peak_prediction[focus]])
+    low, high = float(visible.min()), float(visible.max())
+    pad = max(0.05 * (high - low), 1.0)
+    history_axis.set_ylim(low - pad, high + pad)
+
+    # A curve that runs off the bottom is obvious; say what it ran off to, so the
+    # ramp is read as the plate heating up rather than as data going missing.
+    cold = peak_truth < low - pad
+    if cold.any():
+        history_axis.text(
+            float(history_t[int(np.argmax(cold))]),
+            low - pad * 0.85,
+            f"ambient before the laser arrives ({peak_truth[cold].min():.0f} K)",
+            fontsize=7.5,
+            color=INK_SECONDARY,
+            va="bottom",
+            ha="left",
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 1.5},
+        )
+
     if excluded.any() and trained.any():
         history_axis.axvspan(
             float(history_t[0]) - 0.05,
@@ -364,55 +388,44 @@ def draw(
             zorder=0,
             linewidth=0,
         )
-        top = float(max(history_worst[trained].max(), history_rmse[trained].max()))
-        history_axis.set_ylim(0.0, top * 1.3)
-        offscale = history_worst[excluded].max()
+        note = "excluded from training"
+        # Say so when the excluded prediction left the frame, rather than letting a
+        # curve that simply stops be read as a curve that agreed.
+        dropped = peak_prediction[excluded]
+        beyond = np.maximum(dropped - high, low - dropped)
+        if beyond.max() > 0.0:
+            furthest = float(dropped[int(np.argmax(beyond))])
+            note += f"\n({model_name} peak {furthest:.0f} K, off scale)"
         history_axis.text(
             float(history_t[0]),
-            top * 1.22,
-            f"excluded from training\n(worst error {offscale:.0f} K, off scale)",
+            high + pad * 0.85,
+            note,
             fontsize=7.5,
             color=PREDICTION_COLOUR,
             va="top",
             ha="left",
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 1.5},
         )
-        # The predicted peak runs off with the error; hold the right axis to the
-        # span the two curves actually occupy where the run was fitted.
-        peaks = np.concatenate([peak_truth, peak_prediction[trained]])
-        low, high = float(peaks.min()), float(peaks.max())
-        pad = max(0.05 * (high - low), 1.0)
-        temperature_axis.set_ylim(low - pad, high + pad)
 
     history_axis.set_xlabel("t [s]")
-    history_axis.set_ylabel("error over the plane [K]")
-    temperature_axis.set_ylabel("peak T on the plane [K]")
-    worst_label = (
-        f"worst error {history_worst[trained].max():.0f} K"
-        if trained.any()
-        else f"worst error {history_worst.max():.0f} K"
-    )
-    if excluded.any():
-        worst_label += ", over the trained steps"
+    history_axis.set_ylabel("peak T on the plane [K]")
     history_axis.set_title(
-        f"{depth_label}: error and peak temperature over the whole plane at every "
-        f"stored time ({worst_label})",
+        f"{depth_label}: peak temperature over the whole plane at every stored time",
         fontsize=10,
     )
-    # Below the axes rather than inside it: four curves on two scales leave no
-    # corner reliably free, and which corner is free changes with the model.
-    lines = error_lines + temperature_lines
+    # Below the axes rather than inside it: the two curves run flat across the top
+    # of the frame once the pool is established, and that is where a legend goes.
     history_axis.legend(
-        lines,
-        [line.get_label() for line in lines],
+        peak_lines,
+        [line.get_label() for line in peak_lines],
         loc="upper center",
         bbox_to_anchor=(0.5, -0.28),
-        ncol=4,
+        ncol=2,
         frameon=False,
         fontsize=8,
     )
     history_axis.grid(alpha=0.25, linewidth=0.6)
-    history_axis.spines[["top"]].set_visible(False)
-    temperature_axis.spines[["top"]].set_visible(False)
+    history_axis.spines[["top", "right"]].set_visible(False)
     figure.suptitle(
         f"P = {grid.power:.0f} W,  y = {placement['y'] / MM:.2f} mm ({depth_label})",
         fontsize=13,

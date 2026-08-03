@@ -140,19 +140,27 @@ one outlier; noted, not explained.
 
 ## Reading the figures
 
-Each PNG is `scanline.png` from the entry it names: three snapshots through the melt pool
-at 175 W, the prediction against the solver, the residual beside it, and a bottom panel
-tracking error and peak temperature across every stored step.
+Each PNG is a scan line at 175 W: three snapshots through the melt pool, the prediction
+against the solver on the left and the residual beside it, and a bottom panel tracking the
+**peak temperature on the whole plane** -- solver and model -- at every stored step.
 
-**The shaded span in the bottom panel is what `--exclude` removed.** Those steps are
-outside the normalised domain, so the network extrapolates there -- up to 1395 K of error
-in the `no-t0-t0p4` runs, against a true field of 298 K. That is not a fit that got worse;
-it is a question the run was never asked. The error axis is scaled to the trained steps
-and the excluded worst case is written into the shading instead, because letting one
-extrapolation set the axis compresses every real number into the bottom 5% of the plot.
+That bottom panel is the one to read for this report. The tables above are summaries of it.
+
+**It is scaled to the steps that have a melt pool and were trained on**, and two things
+leave the frame as a result. `t = 0` is the plate before the laser reaches it, uniformly
+ambient; scaled in, that single point stretches the axis over 1400 K and presses the pool
+-- where the curves differ by tens of K -- into one line. And where `--exclude` dropped
+steps, the shaded span, the network is outside the domain it was normalised over and free
+to do anything: the `no-t0-t0p4` runs predict 1693 K where the plate is at 298 K. Both
+exits are annotated on the plot rather than left as a curve that appears to stop.
 
 The top-row title carries the same mark: a snapshot that fell inside the excluded span is
 titled in the prediction colour and labelled `-- excluded from training`.
+
+The figures were drawn from each entry's `checkpoint.pt` with the current
+`share/scanline.py`, not copied out of the entry -- the `scanline.png` sealed inside each
+entry still has the older panel, with error curves on the left axis and the temperatures
+on a twin. The entries are records and are left as they were written.
 
 ## What this cannot tell you
 
@@ -177,7 +185,14 @@ name the cause, and it has not been run.
 
 Dataset: `data/torch_20260710-122446_100_250_0.25` -- seven powers, 100 to 250 W, 0.25 mm.
 Every entry carries its own `config.json`, `metrics.json`, `git.txt` and a snapshot of the
-code that ran.
+code that ran. Each figure below was rendered from that entry's `checkpoint.pt`:
+
+```powershell
+python -m share.scanline --model cmlp `
+    --checkpoint archive/<entry>/checkpoint.pt `
+    --data-dir data/torch_20260710-122446_100_250_0.25 `
+    --power 175 --times 0.5 1.5 2.5 --trained-from <0.4 x --exclude>
+```
 
 | Figure | Archive entry |
 |---|---|
