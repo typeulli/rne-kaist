@@ -239,6 +239,7 @@ def draw(
     beam_radius: float = BEAM_RADIUS * MM,
     trained_from: float | None = None,
     config: dict | None = None,
+    peak_ylim: tuple[float, float] | None = None,
 ) -> Figure:
     """Render one profile/error row per time, plus the surface-error history below.
 
@@ -253,6 +254,9 @@ def draw(
 
     ``config`` is the run's ``config.json``, and becomes the settings line of the
     header. Without it the header still names the model; see :mod:`share.caption`.
+
+    ``peak_ylim`` pins the peak-temperature panel to a fixed window instead of
+    fitting it to this run. Pass it when the figure will be read beside others.
     """
     times = trained_cuts(grid, times, trained_from)
 
@@ -407,9 +411,17 @@ def draw(
     focus = heated & trained
     if int(focus.sum()) < 2:
         focus = trained
+    #
+    # ``peak_ylim`` overrides all of that with a window fixed by the caller. Auto
+    # scaling is right for a figure read on its own and wrong for a folder of them:
+    # a model 60 K high and a model 60 K low both fill their own frame, and the two
+    # look alike until you read the ticks.
     visible = np.concatenate([peak_truth[focus], peak_prediction[focus]])
     low, high = float(visible.min()), float(visible.max())
     pad = max(0.05 * (high - low), 1.0)
+    if peak_ylim is not None:
+        low, high = float(peak_ylim[0]), float(peak_ylim[1])
+        pad = 0.0
     history_axis.set_ylim(low - pad, high + pad)
 
     # A curve that runs off the bottom is obvious; say what it ran off to, so the
@@ -563,6 +575,16 @@ def parse_args() -> argparse.Namespace:
         "Steps before it are shaded and kept off the error axis, since the model "
         "extrapolates there rather than errs",
     )
+    parser.add_argument(
+        "--peak-ylim",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("LOW", "HIGH"),
+        help="pin the peak-temperature panel to this window in K instead of fitting "
+        "it to this run. Pass the same pair to every figure in a set, or a model "
+        "60 K high and a model 60 K low will each fill their own frame and look alike",
+    )
     parser.add_argument("--device", type=str, default=None)
     return parser.parse_args()
 
@@ -595,6 +617,7 @@ def main() -> None:
         # what the run was actually launched with -- so a figure re-rendered here
         # carries the same settings line as the one drawn at training time.
         config=caption.find(args.checkpoint),
+        peak_ylim=None if args.peak_ylim is None else tuple(args.peak_ylim),
     )
 
     out = resolve_figure_path(

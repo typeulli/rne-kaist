@@ -152,13 +152,17 @@ to be identified by its filename.
 
 That bottom panel is the one to read for this report. The tables above are summaries of it.
 
-**It is scaled to the steps that have a melt pool and were trained on**, and two things
-leave the frame as a result. `t = 0` is the plate before the laser reaches it, uniformly
-ambient; scaled in, that single point stretches the axis over 1400 K and presses the pool
--- where the curves differ by tens of K -- into one line. And where `--exclude` dropped
-steps, the shaded span, the network is outside the domain it was normalised over and free
-to do anything: the `no-t0-t0p4` runs predict 1693 K where the plate is at 298 K. Both
-exits are annotated on the plot rather than left as a curve that appears to stop.
+**Every peak panel in this folder is pinned to the same window, 1540 to 1720 K** -- the
+overlays included. Fitting each panel to its own run is right for a figure read alone and
+wrong for a folder of them: a model 60 K high and a model 60 K low each fill their frame,
+and the two look alike until you read the ticks. The measured range across all eighteen
+runs, over their trained and heated steps, is 1551.9 to 1710.1 K.
+
+Two things leave the frame as a result. `t = 0` is the plate before the laser reaches it, uniformly
+ambient, and sits 1250 K below the window. And where `--exclude` dropped steps -- the
+shaded span -- the network is outside the domain it was normalised over and free to do
+anything. Both exits are annotated on the plot rather than left as a curve that appears
+to stop.
 
 The three snapshots follow the same rule. The default cuts land at 0.4 / 1.6 / 2.4 s, so
 the `no-t0-t0p4` runs -- trained from 0.8 s -- would spend their top row on an

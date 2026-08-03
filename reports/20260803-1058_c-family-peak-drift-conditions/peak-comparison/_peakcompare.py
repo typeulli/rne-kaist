@@ -28,6 +28,11 @@ REPO = Path(r"D:\School\Ksa\Rne\rne-kaist")
 STEP = 0.4
 SOLVER_COLOUR = "#2a78d6"
 
+# The same window as the per-model scan lines, so the six overlays and the
+# eighteen individual figures can all be read against each other. The measured
+# range over every run's trained, heated steps is 1551.9 .. 1710.1 K.
+PEAK_YLIM = (1540.0, 1720.0)
+
 # Okabe-Ito, and a line style each so colour is never the only cue.
 # The last field staggers the value labels sideways, so three models that agree at
 # one time step do not write their numbers on top of each other.
@@ -81,9 +86,9 @@ def draw(condition: str, entries: dict[str, str], out: Path) -> None:
             lows.append(value)
             highs.append(value)
 
-    low, high = min(lows), max(highs)
-    pad = max(0.06 * (high - low), 1.0)
-    axis.set_ylim(low - pad, high + pad)
+    low, high = PEAK_YLIM
+    pad = 0.0
+    axis.set_ylim(low, high)
 
     # Values at every marker, staggered by curve so four series can share a point in
     # time without writing over each other.
