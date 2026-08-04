@@ -18,6 +18,13 @@ Heun / predictor-corrector stepping gives second-order accuracy in time, but it
 still has an explicit diffusion stability limit, so the caller is expected to
 respect that (assert below).  Powers are stacked along the batch dimension, so
 the seven runs advance together.
+
+Where the beam goes is ``toolpath.py``'s business, not this file's.  The source
+term asks it for a beam centre at whatever time it is stepping to -- including
+Heun's half step -- and for whether the laser is firing there at all, so a
+pattern that lifts between tracks simply has no source term over those segments.
+Given no ``--pattern`` or ``--toolpath`` the run reproduces the single straight
+pass along ``x`` that this solver has always made.
 """
 
 from __future__ import annotations
@@ -31,22 +38,25 @@ from pathlib import Path
 import numpy as np
 import torch
 
+import toolpath
+from toolpath import Toolpath
+
 REPO = Path(__file__).resolve().parent.parent
 
 # ---------------------------------------------------------------- geometry
-DOMAIN = (40.0, 10.0, 6.0)  # mm
-X0, Y0 = 5.0, 5.0  # toolpath origin, mm
+DOMAIN = (40.0, 10.0, 6.0)  # mm -- the default plate; --domain overrides it
+X0, Y0 = 5.0, 5.0  # where the straight pass starts, mm
 R_BEAM = 1.5  # mm
 VEL = 10.0  # mm/s
 T_AMB = 298.0  # K
 RBOLTZ = 5.6704e-14  # W/(mm^2 K^4)
 
 
-def make_grid(ele, device, dtype):
-    nx, ny, nz = (int(round(L / ele)) + 1 for L in DOMAIN)
-    x = torch.linspace(0.0, DOMAIN[0], nx, device=device, dtype=dtype)
-    y = torch.linspace(0.0, DOMAIN[1], ny, device=device, dtype=dtype)
-    z = torch.linspace(0.0, DOMAIN[2], nz, device=device, dtype=dtype)
+def make_grid(domain, ele, device, dtype):
+    nx, ny, nz = (int(round(L / ele)) + 1 for L in domain)
+    x = torch.linspace(0.0, domain[0], nx, device=device, dtype=dtype)
+    y = torch.linspace(0.0, domain[1], ny, device=device, dtype=dtype)
+    z = torch.linspace(0.0, domain[2], nz, device=device, dtype=dtype)
     return x, y, z
 
 
@@ -65,10 +75,24 @@ def surface_flux(T_face, k, h, eta, emiss, q_laser=None):
     return Q
 
 
-def rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz):
-    """Return dT/dt for the finite-difference heat model at time t."""
-    q_laser = amp * torch.exp(
-        -2.0 * ((xg - X0 - VEL * t) ** 2 + (yg - Y0) ** 2) / R_BEAM**2
+def rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path):
+    """Return dT/dt for the finite-difference heat model at time t.
+
+    The beam centre comes from ``path`` rather than from ``x0 + v*t``, and a
+    segment travelled with the laser off gets no source term at all -- not a
+    Gaussian of zero height, which would cost a full ``exp`` over the face for
+    nothing. ``surface_flux`` already treats a missing ``q_laser`` that way.
+    """
+    beam_x, beam_y, firing = path.position(t)
+    q_laser = (
+        amp
+        * torch.exp(
+            -2.0
+            * ((xg - float(beam_x)) ** 2 + (yg - float(beam_y)) ** 2)
+            / R_BEAM**2
+        )
+        if firing
+        else None
     )
 
     Tp = torch.empty(
@@ -106,6 +130,8 @@ def rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz):
 
 def solve(
     powers,
+    path,
+    domain,
     ele,
     dt,
     total_t,
@@ -121,7 +147,7 @@ def solve(
     progress=True,
     sink=None,
 ):
-    """Step the plate through ``total_t``.
+    """Step the plate through ``total_t`` while ``path`` drags the beam over it.
 
     ``sink``, if given, is called as ``sink(index, t, T)`` for every snapshot and
     nothing is retained here. That is what a run long enough to fill an area
@@ -137,7 +163,7 @@ def solve(
         dt < dt_max
     ), f"explicit diffusion stepping unstable: dt={dt:.3e} >= {dt_max:.3e}"
 
-    x, y, z = make_grid(ele, device, dtype)
+    x, y, z = make_grid(domain, ele, device, dtype)
     nx, ny, nz = len(x), len(y), len(z)
     B = len(powers)
     P = torch.tensor(powers, device=device, dtype=dtype).view(B, 1, 1)
@@ -170,13 +196,13 @@ def solve(
 
     for n in range(nsteps):
         t = n * dt
-        k1 = rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz)
+        k1 = rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path)
 
         T_pred = T + dt * k1
         T_pred[:, :, :, 0] = T_AMB
 
         k2 = rhs_temperature(
-            T_pred, t + dt, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz
+            T_pred, t + dt, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path
         )
 
         T = T + 0.5 * dt * (k1 + k2)
@@ -193,9 +219,11 @@ def solve(
             if progress:
                 el = time.time() - t0
                 done = (n + 1) / nsteps
+                bx, by, firing = path.position(now)
                 print(
                     f"\r{done*100:5.1f}%  step {n+1}/{nsteps}  "
-                    f"t={now:.2f}s  Tmax={T.max().item():7.1f}K  "
+                    f"t={now:.2f}s  beam=({float(bx):5.1f},{float(by):5.1f})"
+                    f"{'*' if firing else ' '}  Tmax={T.max().item():7.1f}K  "
                     f"[{el:.0f}s elapsed, {el/done - el:.0f}s left]",
                     end="",
                     flush=True,
@@ -213,10 +241,10 @@ class RowWriter:
     with ``t`` outermost -- which is the order the solver produces them in, so a
     snapshot is one contiguous block and can be written the moment it is taken.
     That is the point: the sweep used to be accumulated in host memory and
-    written afterwards, and a run long enough to fill an area makes that
-    accumulation larger than the machine's free RAM. Here the peak is one
-    snapshot, and the files are memmaps, so the 6.8 GB a power comes to on the
-    fine grid never exists in memory either.
+    written afterwards, and an area-filling toolpath makes that accumulation
+    larger than the machine's free RAM. Here the peak is one snapshot, and the
+    files are memmaps, so the 6.8 GB a power comes to on the fine grid never
+    exists in memory either.
 
     ``T`` ranges are tracked as the blocks go past rather than read back at the
     end, which on a 47 GB sweep would mean reading all of it again to print two
@@ -262,8 +290,33 @@ if __name__ == "__main__":
     )
     ap.add_argument("--ele_size", type=float, default=0.25)
     ap.add_argument("--dt", type=float, default=2.5e-3)
-    ap.add_argument("--total_t", type=float, default=3.0)
+    ap.add_argument(
+        "--total_t", type=float, default=None,
+        help="seconds to integrate; default is however long the toolpath takes "
+             "(3.0 for the straight pass). A longer value lets the plate cool "
+             "with the beam parked and dark",
+    )
     ap.add_argument("--snap_dt", type=float, default=0.1)
+    ap.add_argument(
+        "--domain", type=float, nargs=3, default=list(DOMAIN), metavar=("X", "Y", "Z"),
+        help="plate size in mm (default: 40 10 6). An area-filling pattern wants "
+             "something square, e.g. 20 20 6",
+    )
+
+    scan = ap.add_argument_group("toolpath", "how the beam crosses the plate")
+    scan.add_argument(
+        "--pattern", choices=list(toolpath.PATTERNS), default=None,
+        help="build this pattern over the domain; omit for the straight pass",
+    )
+    scan.add_argument("--toolpath", type=Path, default=None,
+                      help="a toolpath .json written by toolpath.py, used as-is")
+    scan.add_argument("--hatch", type=float, default=3.0, help="track spacing, mm")
+    scan.add_argument("--margin", type=float, default=3.0, help="inset from the edge, mm")
+    scan.add_argument("--vel", type=float, default=VEL,
+                      help="scan speed while the laser is on, mm/s -- the straight "
+                           "pass obeys it too")
+    scan.add_argument("--jump-speed", type=float, default=30.0,
+                      help="travel speed while the laser is off, mm/s")
     ap.add_argument("--rho", type=float, default=4.43e-3)
     ap.add_argument("--Cp", type=float, default=0.526)
     ap.add_argument("--k", type=float, default=0.0067)
@@ -281,9 +334,38 @@ if __name__ == "__main__":
     a = ap.parse_args()
 
     dev = a.device if torch.cuda.is_available() else "cpu"
+
+    # The path first: it is what sets the default duration, and a run whose
+    # toolpath does not fit the plate should fail here rather than after an hour
+    # of stepping.
+    if a.toolpath is not None:
+        path = Toolpath.load(a.toolpath)
+    elif a.pattern is not None:
+        path = toolpath.build(
+            a.pattern, a.domain[:2], a.hatch, a.vel, a.jump_speed, a.margin
+        )
+    else:
+        path = None
+
+    total_t = a.total_t if a.total_t is not None else (path.duration if path else 3.0)
+    if path is None:
+        path = toolpath.straight_pass((X0, Y0), a.vel, total_t)
+
+    x0, y0, x1, y1 = path.bounds
+    if x0 < 0 or y0 < 0 or x1 > a.domain[0] or y1 > a.domain[1]:
+        raise SystemExit(
+            f"toolpath spans [{x0:g}, {y0:g}] to [{x1:g}, {y1:g}] mm, which leaves "
+            f"the {a.domain[0]:g} x {a.domain[1]:g} mm plate"
+        )
+
+    nsnaps, nsteps, _ = snapshot_plan(total_t, a.dt, a.snap_dt)
     print(
         f"device={dev}  ele={a.ele_size}  dt={a.dt:.2e}  "
-        f"powers={[int(p) for p in a.powers]}"
+        f"powers={[int(p) for p in a.powers]}\n"
+        f"domain={a.domain[0]:g}x{a.domain[1]:g}x{a.domain[2]:g} mm  "
+        f"toolpath={path.name}  {path.duration:.2f} s  "
+        f"{100 * path.lit_time / path.duration:.0f}% lit\n"
+        f"total_t={total_t:g} s  {nsteps} steps  {nsnaps} snapshots"
     )
 
     # The run directory is named the way archive/ entries are, so a dataset and the
@@ -299,16 +381,17 @@ if __name__ == "__main__":
 
     # The writer is opened before the solve so the snapshots have somewhere to go
     # as they are taken; sizing it needs the grid, which is cheap to lay out twice.
-    nsnaps, _, _ = snapshot_plan(a.total_t, a.dt, a.snap_dt)
-    gx, gy, gz = make_grid(a.ele_size, "cpu", torch.float64)
+    gx, gy, gz = make_grid(a.domain, a.ele_size, "cpu", torch.float64)
     writer = RowWriter(outdir, a.powers, gx, gy, gz, nsnaps)
 
     started = time.time()
     x, y, z, ts, _ = solve(
         a.powers,
+        path,
+        a.domain,
         a.ele_size,
         a.dt,
-        a.total_t,
+        total_t,
         a.snap_dt,
         a.rho,
         a.Cp,
@@ -324,7 +407,6 @@ if __name__ == "__main__":
         f"grid {len(x)}x{len(y)}x{len(z)} = {len(x)*len(y)*len(z)} nodes, "
         f"{len(ts)} snapshots"
     )
-
     for b, P in enumerate(a.powers):
         print(
             f"saved {writer.paths[b].name}  shape={writer.shape}  "
@@ -345,15 +427,13 @@ if __name__ == "__main__":
                 "grid": {"nx": len(x), "ny": len(y), "nz": len(z), "nt": len(ts)},
                 "ele_size_mm": a.ele_size,
                 "dt_s": a.dt,
-                "total_t_s": a.total_t,
+                "total_t_s": total_t,
                 "snap_dt_s": a.snap_dt,
-                "domain_mm": list(DOMAIN),
-                "beam": {
-                    "radius_mm": R_BEAM,
-                    "scan_speed_mm_s": VEL,
-                    "start_x_mm": X0,
-                    "y_mm": Y0,
-                },
+                "domain_mm": list(a.domain),
+                # The beam used to be four scalars, which could only ever describe
+                # a straight pass. The path itself goes in now -- every node, so
+                # the source term can be rebuilt exactly rather than approximately.
+                "beam": {"radius_mm": R_BEAM, "toolpath": path.to_dict()},
                 "material": {
                     "rho_g_mm3": a.rho,
                     "Cp_J_gK": a.Cp,
