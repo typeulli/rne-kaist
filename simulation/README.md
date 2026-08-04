@@ -6,9 +6,14 @@ be cross-checked.
 
 ## The problem
 
-A Gaussian laser sweeps the top surface of a 40 x 10 x 6 mm plate along `x` at
-constant speed. Heat diffuses through the solid; the free surfaces lose heat by
-convection and radiation; the substrate underneath is held at ambient.
+A Gaussian laser sweeps the top surface of a plate. Heat diffuses through the
+solid; the free surfaces lose heat by convection and radiation; the substrate
+underneath is held at ambient.
+
+Where the beam goes is a toolpath, not a formula. The default is the single
+straight pass along `x` at constant speed this project started from — 40 x 10 x
+6 mm, `x0 + v*t` — but `heat_torch.py --pattern` fills an area instead, and then
+`q_laser` is switched off over the segments the head travels dark.
 
 ```
 rho*Cp*dT/dt = k * laplacian(T)                    in the volume
@@ -20,10 +25,14 @@ T = T_ambient                                       on the bottom face
 with
 
 ```
-q_laser = 2*P*eta/(pi*r^2) * exp(-2*((x - x0 - v*t)^2 + (y - y0)^2) / r^2)
+q_laser = 2*P*eta/(pi*r^2) * exp(-2*((x - xl(t))^2 + (y - yl(t))^2) / r^2)   while lit
+q_laser = 0                                                                  while dark
 q_conv  = h * (T - T_ambient)
 q_rad   = sigma * emiss * (T^4 - T_ambient^4)
 ```
+
+`(xl(t), yl(t))` and the lit/dark flag come from `toolpath.py`. For the straight
+pass they are `x0 + v*t` and `y0`, lit throughout.
 
 Units are mm-g-s throughout, so `k` is W/(mm.K), `rho` is g/mm^3, and the
 Stefan-Boltzmann constant is `5.6704e-14` W/(mm^2.K^4).
@@ -87,7 +96,42 @@ dt < ele_size^2 / (6 * alpha),    alpha = k / (rho * Cp)
 ```
 
 The solver asserts this on entry. Halving `ele_size` therefore means quartering
-`dt`. Note that `x0` and `y0` are module constants here, not CLI flags.
+`dt`.
+
+### Toolpaths
+
+Without `--pattern` the run makes the straight pass and nothing below applies.
+With one it fills an area, and `--total_t` defaults to however long that takes.
+
+```bash
+python heat_torch.py --powers 100 125 150 175 200 225 250 \
+    --pattern serpentine --domain 20 20 6 --ele_size 0.25 --dt 2.5e-3 \
+    --tag serpentine
+```
+
+| | | |
+|---|---|---|
+| `serpentine` | boustrophedon, every turn stays lit | 100% lit |
+| `raster` | one direction only, the return made dark | 78% lit |
+| `spiral` | rectangular, wound outside in, never lifts | 100% lit |
+| `nested_l` | right then up, one L per stroke, return dark | 84% lit |
+
+The percentages are for the default 20 x 20 mm face at `--hatch 3`. `--margin`
+insets the tracks from the plate edge, `--jump-speed` sets how fast the head
+travels while dark, and `--vel` the scan speed. The patterns want a squarish
+plate: on the default 40 x 10 face a serpentine gets two tracks and `nested_l`
+reaches only as far as the 10 mm side allows.
+
+`toolpath.py` writes and draws them on their own:
+
+```bash
+python toolpath.py --all --domain 20 20 --hatch 3   # -> toolpaths/*.json
+python plot_toolpath.py --domain 20 20 --hatch 3    # -> toolpaths/*.png
+```
+
+A path written that way is fed back with `--toolpath toolpaths/spiral.json`,
+which is also how a hand-authored one gets in: the format is a polyline of nodes
+plus, per segment, whether the laser is firing and how fast the head moves.
 
 ### CPU
 
@@ -113,6 +157,20 @@ heat_fenics.py   [x, y, z, t, T]        (5 columns)
 
 Snapshots are taken every `--snap_dt` seconds. `heat_fenics.py` also writes
 `u.pvd` / `mesh.pvd` for ParaView unless `--no_vtk` is given.
+
+`heat_torch.py` writes each snapshot through to its `.npy` as it is taken rather
+than accumulating the sweep and saving at the end: an area-filling path runs
+three times as long as the straight pass, and 111 snapshots of a fine 20 x 20 x
+6 mm grid at seven powers is 7.9 GB of host memory that does not have to be
+spent.
+
+`config.json` carries the whole toolpath under `beam.toolpath` — every node, so
+the source term can be rebuilt exactly. It replaced the three scalars
+(`scan_speed_mm_s`, `start_x_mm`, `y_mm`) that could only describe a straight
+pass; the straight pass now appears there as a two-node path like any other.
+Datasets written before that read back too: `toolpath.from_beam` turns those
+three scalars into the two-node path they describe, so a reader gets a
+`Toolpath` whichever era the run is from.
 
 ## Verification
 
