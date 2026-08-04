@@ -16,6 +16,10 @@ runs/
 # share/figures.py. Derived and rebuildable (python -m share.figures), so not tracked.
 figures/
 
+# The toolpath .json files are the source and are tracked; the figures drawn from
+# them are not (python simulation/plot_toolpath.py --domain 20 20 --hatch 3).
+simulation/toolpaths/*.png
+
 # Raw fields, checkpoints, and the ParaView files heat_fenics.py writes
 *.npy
 *.npz
