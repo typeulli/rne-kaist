@@ -1,0 +1,102 @@
+{
+  "name": "raster",
+  "duration_s": 10.77954244,
+  "lit_fraction": 0.7793,
+  "lit_length_mm": 84.0,
+  "meta": {
+    "pattern": "raster",
+    "note": "unidirectional along y; the return between tracks is made with the laser off",
+    "scan_area_mm": [
+      3.0,
+      3.0,
+      17.0,
+      17.0
+    ],
+    "hatch_requested_mm": 3.0,
+    "hatch_actual_mm": 2.8,
+    "speed_mm_s": 10.0,
+    "jump_speed_mm_s": 30.0,
+    "tracks": 6,
+    "domain_mm": [
+      20.0,
+      20.0
+    ],
+    "margin_mm": 3.0
+  },
+  "nodes_mm": [
+    [
+      3.0,
+      17.0
+    ],
+    [
+      3.0,
+      3.0
+    ],
+    [
+      5.8,
+      17.0
+    ],
+    [
+      5.8,
+      3.0
+    ],
+    [
+      8.6,
+      17.0
+    ],
+    [
+      8.6,
+      3.0
+    ],
+    [
+      11.4,
+      17.0
+    ],
+    [
+      11.4,
+      3.0
+    ],
+    [
+      14.2,
+      17.0
+    ],
+    [
+      14.2,
+      3.0
+    ],
+    [
+      17.0,
+      17.0
+    ],
+    [
+      17.0,
+      3.0
+    ]
+  ],
+  "on": [
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+    true
+  ],
+  "speed_mm_s": [
+    10.0,
+    30.0,
+    10.0,
+    30.0,
+    10.0,
+    30.0,
+    10.0,
+    30.0,
+    10.0,
+    30.0,
+    10.0
+  ]
+}

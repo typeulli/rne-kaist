@@ -1,0 +1,102 @@
+{
+  "name": "serpentine",
+  "duration_s": 9.8,
+  "lit_fraction": 1.0,
+  "lit_length_mm": 98.0,
+  "meta": {
+    "pattern": "serpentine",
+    "note": "continuous boustrophedon along x; the laser never switches off",
+    "scan_area_mm": [
+      3.0,
+      3.0,
+      17.0,
+      17.0
+    ],
+    "hatch_requested_mm": 3.0,
+    "hatch_actual_mm": 2.8,
+    "speed_mm_s": 10.0,
+    "jump_speed_mm_s": 30.0,
+    "tracks": 6,
+    "domain_mm": [
+      20.0,
+      20.0
+    ],
+    "margin_mm": 3.0
+  },
+  "nodes_mm": [
+    [
+      3.0,
+      3.0
+    ],
+    [
+      17.0,
+      3.0
+    ],
+    [
+      17.0,
+      5.8
+    ],
+    [
+      3.0,
+      5.8
+    ],
+    [
+      3.0,
+      8.6
+    ],
+    [
+      17.0,
+      8.6
+    ],
+    [
+      17.0,
+      11.4
+    ],
+    [
+      3.0,
+      11.4
+    ],
+    [
+      3.0,
+      14.2
+    ],
+    [
+      17.0,
+      14.2
+    ],
+    [
+      17.0,
+      17.0
+    ],
+    [
+      3.0,
+      17.0
+    ]
+  ],
+  "on": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "speed_mm_s": [
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0
+  ]
+}

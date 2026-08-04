@@ -1,0 +1,96 @@
+{
+  "name": "spiral",
+  "duration_s": 9.2,
+  "lit_fraction": 1.0,
+  "lit_length_mm": 92.0,
+  "meta": {
+    "pattern": "spiral",
+    "note": "rectangular spiral wound inward; the laser never switches off. 'tracks' counts complete revolutions",
+    "scan_area_mm": [
+      3.0,
+      3.0,
+      17.0,
+      17.0
+    ],
+    "hatch_requested_mm": 3.0,
+    "hatch_actual_mm": 3.0,
+    "speed_mm_s": 10.0,
+    "jump_speed_mm_s": 30.0,
+    "tracks": 2,
+    "domain_mm": [
+      20.0,
+      20.0
+    ],
+    "margin_mm": 3.0
+  },
+  "nodes_mm": [
+    [
+      3.0,
+      3.0
+    ],
+    [
+      17.0,
+      3.0
+    ],
+    [
+      17.0,
+      17.0
+    ],
+    [
+      3.0,
+      17.0
+    ],
+    [
+      3.0,
+      6.0
+    ],
+    [
+      14.0,
+      6.0
+    ],
+    [
+      14.0,
+      14.0
+    ],
+    [
+      6.0,
+      14.0
+    ],
+    [
+      6.0,
+      9.0
+    ],
+    [
+      11.0,
+      9.0
+    ],
+    [
+      11.0,
+      11.0
+    ]
+  ],
+  "on": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "speed_mm_s": [
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0
+  ]
+}
