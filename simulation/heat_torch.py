@@ -50,6 +50,13 @@ def make_grid(ele, device, dtype):
     return x, y, z
 
 
+def snapshot_plan(total_t: float, dt: float, snap_dt: float) -> tuple[int, int, int]:
+    """``(nsnaps, nsteps, snap_every)``, so a writer can be sized before solving."""
+    nsteps = int(round(total_t / dt))
+    snap_every = max(1, int(round(snap_dt / dt)))
+    return nsteps // snap_every + 1, nsteps, snap_every
+
+
 def surface_flux(T_face, k, h, eta, emiss, q_laser=None):
     """Q = k*grad(T).n_out, i.e. net flux *into* the body."""
     Q = -h * (T_face - T_AMB) - RBOLTZ * emiss * (T_face**4 - T_AMB**4)
@@ -112,7 +119,18 @@ def solve(
     device="cuda",
     dtype=torch.float64,
     progress=True,
+    sink=None,
 ):
+    """Step the plate through ``total_t``.
+
+    ``sink``, if given, is called as ``sink(index, t, T)`` for every snapshot and
+    nothing is retained here. That is what a run long enough to fill an area
+    needs: 111 snapshots of a 20 x 20 x 6 mm plate at seven powers is 7.9 GB, and
+    holding them to be written at the end asks for that much RAM on top of
+    whatever the writer then needs. With a sink the peak is one snapshot.
+    Without one the snapshots come back stacked, which is convenient for a short
+    run and impossible for a long one.
+    """
     alpha = k / (rho * Cp)
     dt_max = ele**2 / (6.0 * alpha)
     assert (
@@ -131,18 +149,22 @@ def solve(
     yg = y.view(1, ny)
     amp = 2.0 * P * eta / (np.pi * R_BEAM**2)  # (B,1,1)
 
-    nsteps = int(round(total_t / dt))
-    snap_every = max(1, int(round(snap_dt / dt)))
+    nsnaps, nsteps, snap_every = snapshot_plan(total_t, dt, snap_dt)
     dx = dy = dz = ele
 
-    # Snapshots live on the host, in a buffer allocated once. Keeping them on the
-    # device and stacking at the end needs twice their size in VRAM, which a
-    # 3 s run at snap_dt = 0.03 (101 snapshots, 7.2 GB) does not have. Copying each
-    # one across as it is taken costs a few milliseconds a snapshot and nothing else.
-    nsnaps = nsteps // snap_every + 1
-    snaps_T = torch.empty((B, nsnaps, nx, ny, nz), dtype=dtype)  # CPU
+    # Snapshots live on the host, never on the device: keeping them there and
+    # stacking at the end needs twice their size in VRAM, which a 3 s run at
+    # snap_dt = 0.03 (101 snapshots, 7.2 GB) does not have. Copying each one
+    # across as it is taken costs a few milliseconds a snapshot and nothing else.
+    # Where they go from there is the caller's -- straight out through `sink`, or
+    # into a buffer allocated once.
+    keep = sink is None
+    snaps_T = torch.empty((B, nsnaps, nx, ny, nz), dtype=dtype) if keep else None
     snaps_t = torch.zeros(nsnaps, dtype=dtype)
-    snaps_T[:, 0] = T.cpu()
+    if keep:
+        snaps_T[:, 0] = T.cpu()
+    else:
+        sink(0, 0.0, T)
     si = 1
     t0 = time.time()
 
@@ -161,15 +183,19 @@ def solve(
         T[:, :, :, 0] = T_AMB  # Dirichlet bottom
 
         if (n + 1) % snap_every == 0 and si < nsnaps:
-            snaps_T[:, si] = T.cpu()
-            snaps_t[si] = (n + 1) * dt
+            now = (n + 1) * dt
+            if keep:
+                snaps_T[:, si] = T.cpu()
+            else:
+                sink(si, now, T)
+            snaps_t[si] = now
             si += 1
             if progress:
                 el = time.time() - t0
                 done = (n + 1) / nsteps
                 print(
                     f"\r{done*100:5.1f}%  step {n+1}/{nsteps}  "
-                    f"t={(n+1)*dt:.2f}s  Tmax={T.max().item():7.1f}K  "
+                    f"t={now:.2f}s  Tmax={T.max().item():7.1f}K  "
                     f"[{el:.0f}s elapsed, {el/done - el:.0f}s left]",
                     end="",
                     flush=True,
@@ -180,32 +206,53 @@ def solve(
     return x, y, z, snaps_t, snaps_T
 
 
-def write_rows(path, x, y, z, ts, Tsnap, power):
-    """Write ``[x, y, z, t, P, T]`` rows for one power, straight to the .npy.
+class RowWriter:
+    """One ``data_<P>W.npy`` per power, filled a snapshot at a time.
 
-    Built through a memmap rather than in memory: the array is 6.2 GB per power at
-    101 snapshots on the fine grid, and materialising it and then handing it to
-    ``np.save`` would need that twice over.
+    Each file is ``[x, y, z, t, P, T]``, one row per node per snapshot, laid out
+    with ``t`` outermost -- which is the order the solver produces them in, so a
+    snapshot is one contiguous block and can be written the moment it is taken.
+    That is the point: the sweep used to be accumulated in host memory and
+    written afterwards, and a run long enough to fill an area makes that
+    accumulation larger than the machine's free RAM. Here the peak is one
+    snapshot, and the files are memmaps, so the 6.8 GB a power comes to on the
+    fine grid never exists in memory either.
+
+    ``T`` ranges are tracked as the blocks go past rather than read back at the
+    end, which on a 47 GB sweep would mean reading all of it again to print two
+    numbers.
     """
-    nx, ny, nz = len(x), len(y), len(z)
-    N, nt = nx * ny * nz, len(ts)
 
-    X, Y, Z = torch.meshgrid(x.cpu(), y.cpu(), z.cpu(), indexing="ij")
-    coords = torch.stack([X.reshape(-1), Y.reshape(-1), Z.reshape(-1)], 1).numpy()
+    def __init__(self, outdir: Path, powers, x, y, z, nsnaps: int) -> None:
+        X, Y, Z = torch.meshgrid(x.cpu(), y.cpu(), z.cpu(), indexing="ij")
+        self.coords = torch.stack([X.reshape(-1), Y.reshape(-1), Z.reshape(-1)], 1).numpy()
+        self.N = self.coords.shape[0]
+        self.powers = [float(P) for P in powers]
+        self.paths = [outdir / f"data_{int(P)}W.npy" for P in powers]
+        self.out = [
+            np.lib.format.open_memmap(p, mode="w+", dtype=np.float64,
+                                      shape=(nsnaps * self.N, 6))
+            for p in self.paths
+        ]
+        self.lo = np.full(len(self.powers), np.inf)
+        self.hi = np.full(len(self.powers), -np.inf)
+        self.shape = (nsnaps * self.N, 6)
 
-    out = np.lib.format.open_memmap(
-        path, mode="w+", dtype=np.float64, shape=(nt * N, 6)
-    )
-    for j, t in enumerate(ts):
-        block = out[j * N : (j + 1) * N]
-        block[:, 0:3] = coords
-        block[:, 3] = float(t)
-        block[:, 4] = power
-        block[:, 5] = Tsnap[j].reshape(-1).numpy()
-    out.flush()
-    lo, hi = float(out[:, 5].min()), float(out[:, 5].max())
-    del out
-    return (nt * N, 6), lo, hi
+    def __call__(self, index: int, t: float, T) -> None:
+        field = T.cpu().numpy()  # (B, nx, ny, nz)
+        for b, out in enumerate(self.out):
+            block = out[index * self.N : (index + 1) * self.N]
+            block[:, 0:3] = self.coords
+            block[:, 3] = float(t)
+            block[:, 4] = self.powers[b]
+            block[:, 5] = field[b].reshape(-1)
+            self.lo[b] = min(self.lo[b], float(field[b].min()))
+            self.hi[b] = max(self.hi[b], float(field[b].max()))
+
+    def close(self) -> None:
+        for out in self.out:
+            out.flush()
+        self.out = []
 
 
 if __name__ == "__main__":
@@ -239,8 +286,25 @@ if __name__ == "__main__":
         f"powers={[int(p) for p in a.powers]}"
     )
 
+    # The run directory is named the way archive/ entries are, so a dataset and the
+    # trainings fitted to it read the same: <who>_<stamp>_<minP>_<maxP>_<spacing>.
+    if a.outdir:
+        outdir = Path(a.outdir)
+    else:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        lo, hi = int(min(a.powers)), int(max(a.powers))
+        name = f"torch_{stamp}_{lo}_{hi}_{a.ele_size:g}"
+        outdir = REPO / "data" / (f"{name}-{a.tag}" if a.tag else name)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    # The writer is opened before the solve so the snapshots have somewhere to go
+    # as they are taken; sizing it needs the grid, which is cheap to lay out twice.
+    nsnaps, _, _ = snapshot_plan(a.total_t, a.dt, a.snap_dt)
+    gx, gy, gz = make_grid(a.ele_size, "cpu", torch.float64)
+    writer = RowWriter(outdir, a.powers, gx, gy, gz, nsnaps)
+
     started = time.time()
-    x, y, z, ts, Tsnap = solve(
+    x, y, z, ts, _ = solve(
         a.powers,
         a.ele_size,
         a.dt,
@@ -253,27 +317,19 @@ if __name__ == "__main__":
         a.eta,
         a.emiss,
         device=dev,
+        sink=writer,
     )
+    writer.close()
     print(
         f"grid {len(x)}x{len(y)}x{len(z)} = {len(x)*len(y)*len(z)} nodes, "
         f"{len(ts)} snapshots"
     )
 
-    # The run directory is named the way archive/ entries are, so a dataset and the
-    # trainings fitted to it read the same: <who>_<stamp>_<minP>_<maxP>_<spacing>.
-    if a.outdir:
-        outdir = Path(a.outdir)
-    else:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        lo, hi = int(min(a.powers)), int(max(a.powers))
-        name = f"torch_{stamp}_{lo}_{hi}_{a.ele_size:g}"
-        outdir = REPO / "data" / (f"{name}-{a.tag}" if a.tag else name)
-    outdir.mkdir(parents=True, exist_ok=True)
-
     for b, P in enumerate(a.powers):
-        out = outdir / f"data_{int(P)}W.npy"
-        shape, lo, hi = write_rows(out, x, y, z, ts, Tsnap[b], P)
-        print(f"saved {out.name}  shape={shape}  T=[{lo:.1f}, {hi:.1f}] K")
+        print(
+            f"saved {writer.paths[b].name}  shape={writer.shape}  "
+            f"T=[{writer.lo[b]:.1f}, {writer.hi[b]:.1f}] K"
+        )
 
     # Every number needed to reproduce this run, next to the bytes it produced.
     # Without it the only record of which parameters made which dataset was a log
