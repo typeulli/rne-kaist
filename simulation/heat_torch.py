@@ -51,6 +51,10 @@ VEL = 10.0  # mm/s
 T_AMB = 298.0  # K
 RBOLTZ = 5.6704e-14  # W/(mm^2 K^4)
 
+# How far inside its own step a Heun stage looks for its move, s: far under a step,
+# far over the rounding of n * dt.
+STAGE_EPS = 1e-7
+
 
 def make_grid(domain, ele, device, dtype):
     nx, ny, nz = (int(round(L / ele)) + 1 for L in domain)
@@ -128,6 +132,30 @@ def rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path
     return dTdt
 
 
+class StagePath:
+    """``path`` as one Heun stage of the step ``[t, t + dt]`` sees it.
+
+    ``path.position`` at a node's own time gives the move that *starts* there. A step
+    ending on a lit -> dark node therefore had the beam lit in its first stage and
+    dark in its second, which lost half that step's heat: every switch on the step
+    grid acted ``dt / 2`` early, and a scan followed by cooling ended ``dt / 2`` late.
+    Here the first stage (``"start"``) fires as the move that starts at ``t`` does and
+    the second (``"end"``) as the move that ends at ``t + dt``; outside the scan the
+    beam is off. The beam centre is the path's own.
+    """
+
+    def __init__(self, path: Toolpath, side: str) -> None:
+        self.path = path
+        self.shift = STAGE_EPS if side == "start" else -STAGE_EPS
+
+    def position(self, t):
+        beam_x, beam_y, _ = self.path.position(t)
+        q = float(t) + self.shift
+        i = np.searchsorted(self.path.t_nodes, q, side="right") - 1
+        i = int(np.clip(i, 0, len(self.path.on) - 1))
+        return beam_x, beam_y, bool(self.path.on[i]) and 0.0 <= q <= self.path.duration
+
+
 def solve(
     powers,
     path,
@@ -177,6 +205,7 @@ def solve(
 
     nsnaps, nsteps, snap_every = snapshot_plan(total_t, dt, snap_dt)
     dx = dy = dz = ele
+    first, second = StagePath(path, "start"), StagePath(path, "end")
 
     # Snapshots live on the host, never on the device: keeping them there and
     # stacking at the end needs twice their size in VRAM, which a 3 s run at
@@ -196,13 +225,13 @@ def solve(
 
     for n in range(nsteps):
         t = n * dt
-        k1 = rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path)
+        k1 = rhs_temperature(T, t, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, first)
 
         T_pred = T + dt * k1
         T_pred[:, :, :, 0] = T_AMB
 
         k2 = rhs_temperature(
-            T_pred, t + dt, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, path
+            T_pred, t + dt, xg, yg, amp, alpha, k, h, eta, emiss, dx, dy, dz, second
         )
 
         T = T + 0.5 * dt * (k1 + k2)
